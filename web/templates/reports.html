@@ -3,6 +3,29 @@
 {% block content %}
 <h2 class="mb-4">Reportes y Reintegros</h2>
 
+<!-- Last pipeline run -->
+<div class="alert {% if last_run and last_run.status == 'completed' %}alert-light border{% elif last_run and last_run.status == 'error' %}alert-danger{% else %}alert-secondary{% endif %} d-flex align-items-center" role="alert">
+    <i class="bi bi-clock-history me-2 fs-5"></i>
+    <div>
+        {% if last_run %}
+            <strong>Ultima ejecucion del pipeline:</strong>
+            {{ last_run.finished_at or last_run.started_at }}
+            {% if last_run.status == 'completed' %}
+                &mdash; {{ last_run.pdfs_generated or 0 }} PDFs generados,
+                {{ last_run.trips_parsed or 0 }} viajes parseados
+            {% elif last_run.status == 'running' %}
+                <span class="badge bg-warning text-dark">en ejecucion</span>
+            {% elif last_run.status == 'error' %}
+                <span class="badge bg-danger">error</span>
+                {% if last_run.error_message %}<small class="d-block">{{ last_run.error_message }}</small>{% endif %}
+            {% endif %}
+        {% else %}
+            <strong>El pipeline todavia no se ejecuto.</strong>
+            <span class="text-muted">Corre el pipeline completo abajo para generar los PDFs.</span>
+        {% endif %}
+    </div>
+</div>
+
 <!-- Summary stats -->
 <div class="row mb-4">
     <div class="col-md-4">

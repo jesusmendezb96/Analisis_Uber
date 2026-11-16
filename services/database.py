@@ -147,7 +147,8 @@ def upsert_trip_with_category(trip_data):
         ))
 
 
-def get_all_trips(category_filter=None, month_filter=None, needs_review=None):
+def get_all_trips(category_filter=None, month_filter=None, needs_review=None,
+                  date_from=None, date_to=None):
     """
     Get all trips, optionally filtered.
 
@@ -155,9 +156,14 @@ def get_all_trips(category_filter=None, month_filter=None, needs_review=None):
         category_filter: 'Laburo', 'Personal', or '' for uncategorized
         month_filter: 'YYYY-MM' string
         needs_review: True to show only trips needing review
+        date_from: 'YYYY-MM-DD' inclusive lower bound on trip date
+        date_to: 'YYYY-MM-DD' inclusive upper bound on trip date
 
     Returns:
         List of dict-like Row objects
+
+    Note: dates are stored as 'YYYY-MM-DD', so lexicographic >= / <=
+    comparison is equivalent to chronological comparison.
     """
     with get_connection() as conn:
         query = "SELECT * FROM trips WHERE 1=1"
@@ -175,6 +181,14 @@ def get_all_trips(category_filter=None, month_filter=None, needs_review=None):
 
         if needs_review:
             query += " AND needs_review = 1"
+
+        if date_from:
+            query += " AND date >= ?"
+            params.append(date_from)
+
+        if date_to:
+            query += " AND date <= ?"
+            params.append(date_to)
 
         query += " ORDER BY date ASC"
 
@@ -349,19 +363,23 @@ def get_downloaded_emails():
 
 def start_pipeline_run():
     """Record start of a pipeline run. Returns run ID."""
+    # Use Python local time (AR), not SQLite datetime('now') which is UTC.
+    # Consistent with log_activity; see CLAUDE.md notes #13.
+    now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     with get_connection() as conn:
         cursor = conn.execute(
-            "INSERT INTO pipeline_runs (status) VALUES ('running')"
+            "INSERT INTO pipeline_runs (started_at, status) VALUES (?, 'running')", (now,)
         )
         return cursor.lastrowid
 
 
 def finish_pipeline_run(run_id, stats, error=None):
     """Record completion of a pipeline run."""
+    now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     with get_connection() as conn:
         conn.execute("""
             UPDATE pipeline_runs SET
-                finished_at = datetime('now'),
+                finished_at = ?,
                 status = ?,
                 emails_downloaded = ?,
                 trips_parsed = ?,
@@ -371,6 +389,7 @@ def finish_pipeline_run(run_id, stats, error=None):
                 error_message = ?
             WHERE id = ?
         """, (
+            now,
             'error' if error else 'completed',
             stats.get('emails_downloaded', 0),
             stats.get('trips_parsed', 0),
@@ -389,6 +408,27 @@ def get_pipeline_runs(limit=10):
             "SELECT * FROM pipeline_runs ORDER BY started_at DESC LIMIT ?", (limit,)
         ).fetchall()
         return [dict(row) for row in rows]
+
+
+def get_last_pipeline_run(only_completed=False):
+    """
+    Get the most recent pipeline run, or None if there are none.
+
+    Use to answer "when did the pipeline last run and how many PDFs were
+    generated". Returns the full row (started_at, finished_at, status,
+    pdfs_generated, ...). Timestamps are in AR local time.
+
+    Args:
+        only_completed: If True, ignore failed/running runs and return the
+            most recent successfully completed run.
+    """
+    query = "SELECT * FROM pipeline_runs"
+    if only_completed:
+        query += " WHERE status = 'completed'"
+    query += " ORDER BY started_at DESC, id DESC LIMIT 1"
+    with get_connection() as conn:
+        row = conn.execute(query).fetchone()
+        return dict(row) if row else None
 
 
 def log_activity(action_type, description, status='success', details=None):

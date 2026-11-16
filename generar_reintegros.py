@@ -34,6 +34,70 @@ def _ensure_playwright():
         return False
 
 
+# Sanity thresholds for a "real" rendered PDF. A receipt with proper font
+# rendering produces at least a few hundred characters of extractable text;
+# a blank/font-broken PDF produces zero. Size alone is unreliable — we've
+# seen 96KB PDFs with zero text content. See CLAUDE.md section 6.
+MIN_PDF_BYTES = 30_000
+MIN_PDF_TEXT_CHARS = 200
+
+
+def _extract_pdf_text(pdf_path):
+    """Return extractable text length, or None if pypdf unavailable / read fails."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return None
+    try:
+        reader = PdfReader(str(pdf_path))
+        return sum(len(page.extract_text() or '') for page in reader.pages)
+    except Exception:
+        return None
+
+
+def _is_suspect_pdf(pdf_path):
+    """A PDF is suspect if it's tiny OR has no extractable text (font failure)."""
+    if not pdf_path.exists():
+        return True, 'no se creo'
+    size = pdf_path.stat().st_size
+    if size < MIN_PDF_BYTES:
+        return True, f'{size} bytes < {MIN_PDF_BYTES}'
+    text_len = _extract_pdf_text(pdf_path)
+    if text_len is not None and text_len < MIN_PDF_TEXT_CHARS:
+        return True, f'{text_len} chars de texto (< {MIN_PDF_TEXT_CHARS}); fuentes no embebidas'
+    return False, None
+
+
+def _prepare_html_for_pdf(html_content):
+    """
+    Inject safety CSS so Uber/Didi receipts render reliably in PDFs.
+
+    Uber emails ship two things that break headless PDF generation:
+    1. @font-face from external CDNs — with wait_until='domcontentloaded'
+       Playwright doesn't wait for the font download, so text falls back
+       to missing glyphs and the PDF looks empty.
+    2. @media (prefers-color-scheme: dark) with white text on black bg —
+       in headless the bg sometimes doesn't paint, leaving white-on-white.
+
+    We can't switch to wait_until='load' because some emails embed slow
+    tracking pixels that never resolve. Instead we neutralize both root
+    causes via CSS: force a system font (no CDN dependency) and override
+    dark-mode colors. color_scheme='light' on the page is a belt-and-
+    suspenders second defense for #2.
+    """
+    safety_css = """<style>
+* { font-family: Arial, Helvetica, sans-serif !important; }
+@media (prefers-color-scheme: dark) {
+  * { background-color: transparent !important; color: #000 !important; }
+}
+</style>"""
+    if '</head>' in html_content:
+        return html_content.replace('</head>', safety_css + '</head>', 1)
+    if '</HEAD>' in html_content:
+        return html_content.replace('</HEAD>', safety_css + '</HEAD>', 1)
+    return safety_css + html_content
+
+
 def convert_htmls_to_pdfs(html_pdf_pairs, task_id=None):
     """
     Convert multiple HTMLs to PDFs using a single browser instance.
@@ -43,39 +107,46 @@ def convert_htmls_to_pdfs(html_pdf_pairs, task_id=None):
         task_id: optional task_id for progress reporting
 
     Returns:
-        Number of successful conversions
+        dict with keys: success_count, suspect_paths (PDFs under MIN_PDF_BYTES)
     """
     if not _ensure_playwright():
-        return 0
+        return {'success_count': 0, 'suspect_paths': []}
 
     from playwright.sync_api import sync_playwright
 
     success_count = 0
+    suspect_paths = []
     total = len(html_pdf_pairs)
 
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            page = browser.new_page()
+            # color_scheme='light' prevents Uber's prefers-color-scheme:dark
+            # rules from activating. Without this, white text on a black bg
+            # can render as blank in PDF.
+            page = browser.new_page(color_scheme='light')
 
             for i, (html_content, pdf_path) in enumerate(html_pdf_pairs):
+                abs_pdf_path = Path(pdf_path).absolute()
                 try:
-                    # Use absolute path to avoid CWD ambiguity in background threads
-                    abs_pdf_path = Path(pdf_path).absolute()
-                    # timeout=20s: Uber HTML has external resources; domcontentloaded
-                    # is faster and sufficient for PDF rendering
-                    page.set_content(html_content, wait_until='domcontentloaded', timeout=20000)
+                    pdf_html = _prepare_html_for_pdf(html_content)
+                    page.set_content(pdf_html, wait_until='domcontentloaded', timeout=20000)
                     page.pdf(
                         path=str(abs_pdf_path),
                         format='A4',
                         margin={'top': '1cm', 'right': '1cm', 'bottom': '1cm', 'left': '1cm'},
                         print_background=True,
                     )
+
+                    is_suspect, reason = _is_suspect_pdf(abs_pdf_path)
+                    if is_suspect:
+                        print(f"  [!] PDF sospechoso ({reason}): {abs_pdf_path.name}")
+                        print(f"      Probable causa: fuentes externas o dark-mode CSS. Ver CLAUDE.md seccion 6.")
+                        suspect_paths.append(abs_pdf_path)
                     success_count += 1
                 except Exception as e:
-                    print(f"  [X] Error generando PDF {pdf_path.name}: {e}")
+                    print(f"  [X] Error generando PDF {abs_pdf_path.name}: {e}")
 
-                # Report progress
                 if task_id:
                     from services import task_runner
                     progress = int((i + 1) / total * 100)
@@ -86,7 +157,7 @@ def convert_htmls_to_pdfs(html_pdf_pairs, task_id=None):
     except Exception as e:
         print(f"[X] Error con Playwright: {e}")
 
-    return success_count
+    return {'success_count': success_count, 'suspect_paths': suspect_paths}
 
 
 def _parse_date_flexible(date_str):
@@ -108,7 +179,8 @@ def _parse_date_flexible(date_str):
         return None
 
 
-def generate_reintegros(use_db=False, task_id=None, force=False):
+def generate_reintegros(use_db=False, task_id=None, force=False, output_dir=None,
+                        date_from=None, date_to=None):
     """
     Main function to generate reintegro PDFs and CSV.
 
@@ -116,13 +188,23 @@ def generate_reintegros(use_db=False, task_id=None, force=False):
         use_db: If True, read trips from SQLite database
         task_id: Optional task_id for progress reporting
         force: If True, regenerate all PDFs even if they already exist
+        output_dir: Target directory for PDFs/CSV/HTMLs. Defaults to 'reintegros/'.
+            The pipeline passes a dated subfolder (e.g. 'reintegros/2026-05-30_Pipeline')
+            so each run's PDFs stay grouped instead of piling up together.
+        date_from / date_to: optional inclusive 'YYYY-MM-DD' bounds. When set
+            (DB mode only), only trips within the range get a PDF. The pipeline
+            passes its selected range so the dated folder holds only those trips,
+            not every historical Laburo trip in the DB.
     """
     # Load trips
     if use_db:
         from services.database import get_all_trips
-        rows = get_all_trips(category_filter='Laburo')
+        rows = get_all_trips(category_filter='Laburo', date_from=date_from, date_to=date_to)
         if not rows:
-            print("[!] No hay viajes categorizados como 'Laburo' en la base de datos")
+            if date_from or date_to:
+                print(f"[!] No hay viajes 'Laburo' en el rango {date_from or '...'} a {date_to or '...'}")
+            else:
+                print("[!] No hay viajes categorizados como 'Laburo' en la base de datos")
             return {'pdfs_generated': 0, 'pdfs_skipped': 0}
 
         laburo_trips = []
@@ -168,8 +250,8 @@ def generate_reintegros(use_db=False, task_id=None, force=False):
     print(f"Monto total a reintegrar: ARS {total_amount:,.2f}\n")
 
     # Create directories
-    reintegros_dir = Path('reintegros')
-    reintegros_dir.mkdir(exist_ok=True)
+    reintegros_dir = Path(output_dir) if output_dir else Path('reintegros')
+    reintegros_dir.mkdir(parents=True, exist_ok=True)
     htmls_dir = reintegros_dir / 'recibos_html'
     htmls_dir.mkdir(exist_ok=True)
 
@@ -258,12 +340,20 @@ def generate_reintegros(use_db=False, task_id=None, force=False):
             print(f"  [X] No se pudo extraer HTML")
 
     # Batch convert all HTMLs to PDFs (single browser instance)
+    suspect_paths = []
     if html_pdf_pairs:
         print(f"\nGenerando {len(html_pdf_pairs)} PDFs nuevos...")
         if skipped_count > 0:
             print(f"  ({skipped_count} PDFs ya existentes omitidos)")
-        pdf_count = convert_htmls_to_pdfs(html_pdf_pairs, task_id=task_id)
+        result = convert_htmls_to_pdfs(html_pdf_pairs, task_id=task_id)
+        pdf_count = result['success_count']
+        suspect_paths = result['suspect_paths']
         print(f"[OK] {pdf_count} PDFs generados exitosamente")
+        if suspect_paths:
+            print(f"[!] {len(suspect_paths)} PDFs sospechosos (tamano < {MIN_PDF_BYTES} bytes):")
+            for p in suspect_paths:
+                print(f"    - {p.name}")
+            print(f"    Revisalos manualmente. Si estan en blanco, ver CLAUDE.md seccion 6.")
     else:
         pdf_count = 0
         if skipped_count > 0:
@@ -333,7 +423,13 @@ def generate_reintegros(use_db=False, task_id=None, force=False):
     else:
         print("\n[!] No se generaron archivos. Revisa los errores arriba.")
 
-    return {'pdfs_generated': pdf_count, 'pdfs_skipped': skipped_count, 'total_amount': total_amount}
+    return {
+        'pdfs_generated': pdf_count,
+        'pdfs_skipped': skipped_count,
+        'total_amount': total_amount,
+        'suspect_pdfs': [p.name for p in suspect_paths],
+        'output_dir': str(reintegros_dir),
+    }
 
 
 if __name__ == '__main__':

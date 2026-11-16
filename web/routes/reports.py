@@ -1,7 +1,7 @@
 """Reports route - generate summary and PDFs."""
 from flask import Blueprint, render_template, send_file
 from pathlib import Path
-from services.database import get_summary_stats, get_all_trips, log_activity
+from services.database import get_summary_stats, get_all_trips, log_activity, get_last_pipeline_run
 from services import task_runner
 
 _logged_tasks = set()  # Avoid duplicate logs from htmx polling
@@ -18,13 +18,15 @@ def index():
     summary_path = Path('output/summary.md')
     reintegro_dir = Path('reintegros')
 
-    pdf_files = sorted(reintegro_dir.glob('*.pdf')) if reintegro_dir.exists() else []
+    # rglob so PDFs inside dated pipeline subfolders (YYYY-MM-DD_Pipeline) are counted too.
+    pdf_files = sorted(reintegro_dir.rglob('*.pdf')) if reintegro_dir.exists() else []
 
     return render_template('reports.html',
         stats=stats,
         summary_exists=summary_path.exists(),
         pdf_count=len(pdf_files),
-        pdf_files=[f.name for f in pdf_files],
+        pdf_files=[str(f.relative_to(reintegro_dir)) for f in pdf_files],
+        last_run=get_last_pipeline_run(),
     )
 
 
@@ -80,9 +82,13 @@ def task_status(task_id):
                 parts.append(f"{result['pdfs_generated']} PDFs generados")
             if result.get('pdfs_skipped'):
                 parts.append(f"{result['pdfs_skipped']} PDFs ya existentes")
+            suspect_pdfs = result.get('suspect_pdfs') or []
+            if suspect_pdfs:
+                parts.append(f"[!] {len(suspect_pdfs)} PDFs sospechosamente chicos: {', '.join(suspect_pdfs[:3])}{'...' if len(suspect_pdfs) > 3 else ''}")
             message = 'Completado: ' + ', '.join(parts) if parts else 'Completado'
         else:
             message = 'Completado'
+            suspect_pdfs = []
 
         # Log once per task (htmx polls repeatedly)
         if task_id not in _logged_tasks:
@@ -91,13 +97,18 @@ def task_status(task_id):
             if 'PDF' in desc:
                 pdfs = result.get('pdfs_generated', 0) if isinstance(result, dict) else 0
                 skipped = result.get('pdfs_skipped', 0) if isinstance(result, dict) else 0
-                log_activity('generate_pdfs', f'{pdfs} PDFs generados, {skipped} omitidos')
+                if suspect_pdfs:
+                    log_activity('generate_pdfs',
+                                 f'{pdfs} PDFs generados, {skipped} omitidos, {len(suspect_pdfs)} sospechosos en blanco',
+                                 status='warning')
+                else:
+                    log_activity('generate_pdfs', f'{pdfs} PDFs generados, {skipped} omitidos')
             else:
-                log_activity('pipeline', message)
+                log_activity('pipeline', message, status='warning' if suspect_pdfs else 'success')
 
         return render_template('_alert.html',
             message=message,
-            type='success'
+            type='warning' if suspect_pdfs else 'success'
         )
     elif status['status'] == 'error':
         if task_id not in _logged_tasks:

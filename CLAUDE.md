@@ -112,6 +112,19 @@ Analisis_Uber/
 └── .gitignore                       # Excluye: credentials, token, DB, receipts, output
 ```
 
+### 1.5 Git hooks (setup obligatorio post-clone)
+
+El bug "PDFs en blanco" volvio 3 veces en 4 meses. Para que la 4ta no llegue a master, hay un `pre-push` hook en `.githooks/` que corre el test de regresion antes de cada push que toque archivos del pipeline (parser, generador de PDFs, requirements).
+
+**Setup despues de clonar el repo (una sola vez):**
+```bash
+git config core.hooksPath .githooks
+```
+
+`core.hooksPath` es config local, no se commitea — cada clon nuevo tiene que hacerlo. El hook se autoskipea si no tocas archivos del pipeline.
+
+Para pushear salteando el hook (solo si sabes lo que haces): `git push --no-verify`.
+
 ---
 
 ## 2. Logica de Negocio
@@ -359,6 +372,7 @@ python auto_categorize.py --db  # v2: categorizar en SQLite
 | Categorizacion manual sobreescrita | `update_trip_category` no reseteaba `auto_categorized` | Ahora setea `auto_categorized=0`; el pipeline respeta categorias manuales |
 | PDFs faltantes en background thread | `networkidle` bloqueaba en recursos externos del HTML | Cambiado a `domcontentloaded` + timeout 20s + rutas absolutas |
 | Counter de PDFs incorrecto tras cambios | Nuevos trips cambian el orden; PDFs viejos con numero viejo quedan huerfanos | Regenerar con `force=True` despues de reclasificaciones |
+| PDFs en blanco / sin texto (bug recurrente) | Uber emails: 8 `@font-face` desde CDN + `prefers-color-scheme:dark` CSS. Con `domcontentloaded` las fuentes no cargan a tiempo; dark mode pinta texto blanco que no se ve | `_prepare_html_for_pdf()` inyecta `font-family: Arial !important` + neutraliza dark mode. `new_page(color_scheme='light')` como defensa adicional. Validacion post-generacion: PDFs < `MIN_PDF_BYTES` (30KB) se marcan como sospechosos y se muestran en la UI. Test de regresion en `tests/test_pdf_generation.py` |
 
 ---
 
@@ -375,7 +389,8 @@ python auto_categorize.py --db  # v2: categorizar en SQLite
 7. **htmx:** No se necesita JavaScript custom para la UI interactiva
 8. **Fechas en DB:** Siempre `YYYY-MM-DD` en **hora local Argentina (UTC-3)**, no UTC
 9. **`parser.py`:** `extract_html_from_eml()` (publica) wrappea `_extract_html_from_eml()` (privada)
-10. **Playwright batch:** `convert_htmls_to_pdfs()` recibe lista de `(html, pdf_path)` tuples
+10. **Playwright batch:** `convert_htmls_to_pdfs()` recibe lista de `(html, pdf_path)` tuples. Devuelve `dict` con `success_count` y `suspect_paths` (PDFs < `MIN_PDF_BYTES`). ANTES devolvia `int` — si lees codigo viejo que asigna `pdf_count = convert_htmls_to_pdfs(...)`, hay que migrarlo
+10.1 **PDFs en blanco — bug recurrente (3ra vez en 4 meses):** Uber tiene `@font-face` desde CDN + `prefers-color-scheme:dark`. NO TOCAR `_prepare_html_for_pdf()` ni `color_scheme='light'` sin entender por que existen. Si cambias algo en el pipeline de PDFs, **correr `python -m tests.test_pdf_generation` antes de mergear**
 11. **PDF skip:** `generate_reintegros(force=False)` omite PDFs existentes. Checkbox en web para forzar regeneracion
 12. **Activity log:** `log_activity(action_type, description)` registra operaciones. Se muestra en Dashboard
 13. **Timestamps:** `log_activity()` usa `datetime.now()` de Python (hora local), NO `datetime('now')` de SQLite (UTC)

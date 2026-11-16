@@ -7,6 +7,26 @@ from datetime import datetime
 from pathlib import Path
 
 
+def _pipeline_output_dir(exec_date, after_date=None):
+    """
+    Build the dated PDF folder for a pipeline run, under reintegros/.
+
+    Args:
+        exec_date: 'YYYY-MM-DD' date the pipeline ran (also the end of the range).
+        after_date: optional 'YYYY-MM-DD' start of the selected email range.
+
+    Examples:
+        _pipeline_output_dir('2026-05-30', '2026-03-01')
+            -> reintegros/2026-05-30_Pipeline_2026-03-01_a_2026-05-30
+        _pipeline_output_dir('2026-05-30')          # sin rango seleccionado
+            -> reintegros/2026-05-30_Pipeline
+    """
+    name = f'{exec_date}_Pipeline'
+    if after_date:
+        name += f'_{after_date}_a_{exec_date}'
+    return Path('reintegros') / name
+
+
 def run_full_pipeline(download_gmail=False, after_date=None, task_id=None):
     """
     Run the full automated pipeline.
@@ -78,12 +98,26 @@ def run_full_pipeline(download_gmail=False, after_date=None, task_id=None):
         from main import generate_summary
         generate_summary(use_db=True)
 
-        # Step 5: Generate PDFs
+        # Step 5: Generate PDFs into a dated folder so each run's PDFs stay
+        # grouped (reintegros/YYYY-MM-DD_Pipeline[_<rango>]) instead of piling
+        # up together. The folder also encodes the selected email date range.
         print("\n--- PASO 5: Generacion de PDFs ---")
         from generar_reintegros import generate_reintegros
-        pdf_result = generate_reintegros(use_db=True, task_id=task_id)
+        pipeline_date = datetime.now().strftime('%Y-%m-%d')
+        pdf_output_dir = _pipeline_output_dir(pipeline_date, after_date)
+        # Only PDFs within the selected range land in the dated folder. Without
+        # this, generate_reintegros would emit a PDF for every historical Laburo
+        # trip in the DB, not just the ones from this run's range. The upper bound
+        # is the run date (range = after_date .. today), mirroring the folder name.
+        date_to = pipeline_date if after_date else None
+        pdf_result = generate_reintegros(
+            use_db=True, task_id=task_id, output_dir=pdf_output_dir,
+            date_from=after_date, date_to=date_to,
+        )
         stats['pdfs_generated'] = pdf_result.get('pdfs_generated', 0)
         stats['pdfs_skipped'] = pdf_result.get('pdfs_skipped', 0)
+        stats['suspect_pdfs'] = pdf_result.get('suspect_pdfs', [])
+        stats['pdf_output_dir'] = pdf_result.get('output_dir', str(pdf_output_dir))
 
         # Final summary
         print("\n" + "="*70)
@@ -96,13 +130,17 @@ def run_full_pipeline(download_gmail=False, after_date=None, task_id=None):
         print(f"  PDFs generados: {stats['pdfs_generated']}")
         if stats.get('pdfs_skipped', 0) > 0:
             print(f"  PDFs ya existentes (omitidos): {stats['pdfs_skipped']}")
+        if stats.get('pdf_output_dir'):
+            print(f"  Carpeta de PDFs: {stats['pdf_output_dir']}")
         print("="*70)
 
         finish_pipeline_run(run_id, stats)
 
         from services.database import log_activity
+        folder = stats.get('pdf_output_dir', '')
         log_activity('pipeline',
-                     f'Pipeline completado: {stats["trips_parsed"]} viajes, {stats["pdfs_generated"]} PDFs')
+                     f'Pipeline completado: {stats["trips_parsed"]} viajes, '
+                     f'{stats["pdfs_generated"]} PDFs en {folder}')
 
     except Exception as e:
         print(f"\n[X] Error en pipeline: {e}")
