@@ -6,6 +6,7 @@ Uses OAuth2 for authentication (opens browser first time, then auto-refresh).
 import base64
 import email as email_lib
 import json
+import re
 from pathlib import Path
 from datetime import datetime
 
@@ -133,6 +134,20 @@ def get_gmail_service():
     return build('gmail', 'v1', credentials=creds)
 
 
+# Promos that slip through the "Tu viaje" query, e.g. "Tu viaje de la manana
+# cuesta menos". Whole-word matching: a plain substring check on "off" would
+# also drop a real receipt whose subject contains "Offenbach" or "Takeoff".
+_PROMO_SUBJECT_RE = re.compile(
+    r'\b(cuesta menos|off|descuento\w*|promo\w*|gratis|regalo\w*)\b',
+    re.IGNORECASE,
+)
+
+
+def is_promo_subject(subject):
+    """True if the subject looks like a marketing email, not a trip receipt."""
+    return bool(_PROMO_SUBJECT_RE.search(subject or ''))
+
+
 def search_receipts(after_date=None):
     """
     Search Gmail for Uber/Didi receipt emails.
@@ -199,12 +214,8 @@ def download_email(message_id, service=None):
     subject = parsed_msg.get('Subject', 'Unknown')
     sender = parsed_msg.get('From', '')
 
-    # Filter out promos that slip through the Gmail query
-    # Real receipts: "Tu viaje del...", "Tu viaje Uber del...", "Tu viaje Pone Tu Precio del...", "Tu viaje Express del..."
-    # Promos: "Tu viaje de la manana cuesta menos", etc.
-    _promo_keywords = ['cuesta menos', 'OFF', 'descuento', 'promo', 'gratis', 'regalo']
-    if any(kw.lower() in subject.lower() for kw in _promo_keywords):
-        return None  # Skip promo emails
+    if is_promo_subject(subject):
+        return None
 
     # Generate safe filename from subject
     safe_subject = "".join(c for c in subject if c.isalnum() or c in (' ', '-', '_', '(', ')')).strip()

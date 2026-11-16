@@ -61,7 +61,14 @@ def parse_all_receipts(receipts_dir='receipts', output_dir='output', use_db=Fals
     for receipt_file in receipt_files:
         try:
             trip_data = parse_receipt(receipt_file)
-            if trip_data:
+            missing = [k for k in ('date', 'amount') if trip_data and trip_data.get(k) is None]
+            if trip_data and missing:
+                # Without this check the DB's NOT NULL constraint rejects the
+                # row and upsert_trip reports it as a "duplicate": a silent loss.
+                # Not inserting also means the file is retried on the next run.
+                failed.append(receipt_file.name)
+                print(f"[X] {receipt_file.name}: sin {' ni '.join(missing)} (revisar formato)")
+            elif trip_data:
                 trips.append(trip_data)
                 print(f"[OK] {receipt_file.name}")
             else:
@@ -73,6 +80,8 @@ def parse_all_receipts(receipts_dir='receipts', output_dir='output', use_db=Fals
 
     if not trips:
         print("\nNo trips were successfully parsed")
+        if use_db:
+            return {'parsed': 0, 'inserted': 0, 'duplicates': 0, 'failed': failed}
         return
 
     if use_db:
@@ -99,7 +108,7 @@ def parse_all_receipts(receipts_dir='receipts', output_dir='output', use_db=Fals
             for f in failed:
                 print(f"    - {f}")
         print(f"{'='*60}")
-        return {'parsed': len(trips), 'inserted': inserted, 'duplicates': duplicates}
+        return {'parsed': len(trips), 'inserted': inserted, 'duplicates': duplicates, 'failed': failed}
 
     else:
         # Original CSV behavior

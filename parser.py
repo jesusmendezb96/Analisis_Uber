@@ -15,6 +15,45 @@ import re
 _AR_TZ = timezone(timedelta(hours=-3))
 
 
+def parse_amount(raw):
+    """
+    Parse a money string that may use either US ("20,688.34") or Argentine
+    ("48.079,25") separators. Didi switched to the Argentine format in
+    Nov 2026; reading its dot as a decimal point turned ARS 26.500 into 26.5.
+
+    Rule:
+      - both separators present -> the last one is the decimal separator
+      - one separator, repeated -> thousands ("1.234.567")
+      - one separator, exactly 3 digits after it -> thousands ("25.300")
+      - otherwise -> decimal ("45,90", "22886.00")
+
+    Returns float, or None if no digits are found.
+    """
+    if not raw:
+        return None
+    token = raw.strip().strip('.,')
+    if not token or not any(c.isdigit() for c in token):
+        return None
+
+    has_dot, has_comma = '.' in token, ',' in token
+    if has_dot and has_comma:
+        decimal_sep = '.' if token.rfind('.') > token.rfind(',') else ','
+        thousands_sep = ',' if decimal_sep == '.' else '.'
+        token = token.replace(thousands_sep, '').replace(decimal_sep, '.')
+    elif has_dot or has_comma:
+        sep = '.' if has_dot else ','
+        integer_part, _, fraction = token.rpartition(sep)
+        if token.count(sep) > 1 or len(fraction) == 3:
+            token = token.replace(sep, '')
+        else:
+            token = f"{integer_part}.{fraction}"
+
+    try:
+        return float(token)
+    except ValueError:
+        return None
+
+
 def parse_receipt(file_path):
     """
     Parse receipt file (.eml or .html) and extract trip data
@@ -151,12 +190,12 @@ def _parse_uber(file_path, soup, email_msg):
     total_elem = soup.find(attrs={'data-testid': 'total_fare_amount'})
     if total_elem:
         amount_text = total_elem.get_text().strip()
-        # Format: "ARS 5,938.00" or "ARS�5,938.00"
-        match = re.search(r'(ARS|USD|EUR)\s*\$?\s*([\d,]+\.?\d*)', amount_text, re.IGNORECASE)
+        # Formats: "ARS 5,938.00", "ARS\xa05,938.00", "BRL 45,90", "R$ 45,90"
+        match = re.search(r'(ARS|USD|EUR|BRL|R\$)\s*\$?\s*([\d.,]+)', amount_text, re.IGNORECASE)
         if match:
-            data['currency'] = match.group(1).upper()
-            amount_str = match.group(2).replace(',', '')
-            data['amount'] = float(amount_str)
+            currency = match.group(1).upper()
+            data['currency'] = 'BRL' if currency == 'R$' else currency
+            data['amount'] = parse_amount(match.group(2))
 
     # Extract addresses
     address_elems = soup.find_all(class_='address-point-desc')
@@ -213,11 +252,10 @@ def _parse_didi(file_path, soup, email_msg):
     for i, line in enumerate(lines):
         if line.lower() == 'total' and i + 1 < len(lines):
             next_line = lines[i + 1]
-            # Format: "$20,688.34" or "$ 20,688.34"
-            match = re.search(r'\$\s*([\d,]+\.?\d*)', next_line)
+            # Formats: "$20,688.34", "$ 20,688.34", "$34900", "$48.079,25"
+            match = re.search(r'\$\s*([\d.,]+)', next_line)
             if match:
-                amount_str = match.group(1).replace(',', '')
-                data['amount'] = float(amount_str)
+                data['amount'] = parse_amount(match.group(1))
                 break
 
     # Extract addresses and times
