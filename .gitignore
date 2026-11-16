@@ -17,6 +17,14 @@ output/*.csv
 output/*.md
 reintegros/
 
+# Auditorias, capturas y reportes locales (contienen montos/asuntos reales)
+nov2026/
+Screenshoots/
+report-*.html
+
+# Artefacto de Windows: redireccion a "nul" desde Git Bash crea un archivo vacio
+nul
+
 # Python
 __pycache__/
 *.py[cod]
