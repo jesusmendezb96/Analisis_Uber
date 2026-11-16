@@ -160,8 +160,21 @@ def _parse_uber(file_path, soup, email_msg):
         'currency': None
     }
 
-    # Extract date from email header
-    if email_msg and email_msg.get('date'):
+    # Primary: payment timestamp, already in the trip's local time.
+    # The email Date header is when the receipt was *sent*: Uber sometimes
+    # sends it days late (BRL trip of 13/11 arrived on 15/11).
+    # header_date is not usable either: for scheduled trips it is the booking time.
+    payment_date_elem = soup.find(attrs={'data-testid': 'payments_0_date_time'})
+    if payment_date_elem:
+        try:
+            # Format: "22/01/26 9:06 p.m."
+            date_part = payment_date_elem.get_text().strip().split()[0]
+            data['date'] = datetime.strptime(date_part, '%d/%m/%y').strftime('%Y-%m-%d')
+        except (ValueError, IndexError):
+            pass
+
+    # Fallback: email Date header, converted to AR time
+    if not data['date'] and email_msg and email_msg.get('date'):
         try:
             # Uber sends emails with UTC timestamps (+0000).
             # We must convert to Argentina local time (UTC-3) before extracting the date,
@@ -172,19 +185,6 @@ def _parse_uber(file_path, soup, email_msg):
             data['date'] = ar_dt.strftime('%Y-%m-%d')
         except:
             pass
-
-    # Also try from payments date if available
-    if not data['date']:
-        payment_date_elem = soup.find(attrs={'data-testid': 'payments_0_date_time'})
-        if payment_date_elem:
-            try:
-                # Format: "22/01/26 9:06 p.m."
-                date_text = payment_date_elem.get_text().strip()
-                date_part = date_text.split()[0]  # Get "22/01/26"
-                date_obj = datetime.strptime(date_part, '%d/%m/%y')
-                data['date'] = date_obj.strftime('%Y-%m-%d')
-            except:
-                pass
 
     # Extract amount and currency
     total_elem = soup.find(attrs={'data-testid': 'total_fare_amount'})

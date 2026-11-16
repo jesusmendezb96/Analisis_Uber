@@ -103,6 +103,28 @@ def test_uber_currencies():
             f"{text!r} -> {data['currency']} {data['amount']}"
 
 
+def test_uber_date_comes_from_payment_not_email_header():
+    # Real case: trip on Fri 13/11, receipt emailed 2 days late (Sun 15/11
+    # 21:48 AR). The email Date header gave the wrong day.
+    import email as email_lib
+    msg = email_lib.message_from_string("Date: Mon, 16 Nov 2026 00:48:14 +0000\n\nx")
+    html = ('<html><body>'
+            '<td data-testid="header_date">12/11/2026</td>'   # reservation time, not the trip
+            '<td data-testid="payments_0_date_time">13/11/26 12:18 p.m.</td>'
+            '<td data-testid="total_fare_amount">BRL 158.68</td>'
+            '</body></html>')
+    data = _parse_uber(Path('x.eml'), BeautifulSoup(html, 'html.parser'), msg)
+    assert data['date'] == '2026-11-13', data['date']
+
+
+def test_uber_date_falls_back_to_email_header_in_ar_time():
+    import email as email_lib
+    # 02:30 UTC on the 16th is 23:30 AR on the 15th
+    msg = email_lib.message_from_string("Date: Mon, 16 Nov 2026 02:30:00 +0000\n\nx")
+    data = _parse_uber(Path('x.eml'), _uber_soup('ARS 1,000.00'), msg)
+    assert data['date'] == '2026-11-15', data['date']
+
+
 # --- Anti-promo filter ------------------------------------------------------
 
 def test_promo_filter_blocks_promos():
