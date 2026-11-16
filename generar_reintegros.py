@@ -179,6 +179,21 @@ def _parse_date_flexible(date_str):
         return None
 
 
+def totals_by_currency(rows, amount_key='amount', currency_key='currency'):
+    """Sum amounts per currency. Adding BRL to an ARS total misstates the claim."""
+    totals = {}
+    for row in rows:
+        currency = row.get(currency_key) or 'ARS'
+        totals[currency] = totals.get(currency, 0.0) + float(row[amount_key])
+    return totals
+
+
+def format_totals(totals):
+    """{'ARS': 1000.0, 'BRL': 294.42} -> 'ARS 1,000.00 + BRL 294.42' (ARS first)."""
+    order = sorted(totals, key=lambda c: (c != 'ARS', c))
+    return ' + '.join(f"{c} {totals[c]:,.2f}" for c in order) or 'ARS 0.00'
+
+
 def generate_reintegros(use_db=False, task_id=None, force=False, output_dir=None,
                         date_from=None, date_to=None):
     """
@@ -241,13 +256,13 @@ def generate_reintegros(use_db=False, task_id=None, force=False, output_dir=None
     # Sort by date (oldest first)
     laburo_trips.sort(key=lambda t: _parse_date_flexible(t['date']) or datetime.min)
 
-    total_amount = sum(float(t['amount']) for t in laburo_trips)
+    totals = totals_by_currency(laburo_trips)
 
     print(f"\n{'='*70}")
     print(f"GENERADOR DE REINTEGROS")
     print(f"{'='*70}")
     print(f"\nViajes de Laburo encontrados: {len(laburo_trips)}")
-    print(f"Monto total a reintegrar: ARS {total_amount:,.2f}\n")
+    print(f"Monto total a reintegrar: {format_totals(totals)}\n")
 
     # Create directories
     reintegros_dir = Path(output_dir) if output_dir else Path('reintegros')
@@ -388,7 +403,7 @@ def generate_reintegros(use_db=False, task_id=None, force=False, output_dir=None
             f.write("   - Campo ARCHIVO: sube el PDF correspondiente\n\n")
             f.write(f"RESUMEN:\n")
             f.write(f"  Total de viajes: {len(reintegro_df)}\n")
-            f.write(f"  Monto total: ARS {reintegro_df['Monto'].astype(float).sum():,.2f}\n\n")
+            f.write(f"  Monto total: {format_totals(totals_by_currency(reintegro_data, 'Monto', 'Moneda'))}\n\n")
             f.write("="*70 + "\n")
 
         print(f"\n{'='*70}")
@@ -398,7 +413,7 @@ def generate_reintegros(use_db=False, task_id=None, force=False, output_dir=None
         print(f"[OK] HTMLs guardados (backup): {len(reintegro_data)}")
         print(f"[OK] CSV generado: {csv_output}")
         print(f"[OK] Instrucciones: {instructions_file}")
-        print(f"\nTotal a reintegrar: ARS {reintegro_df['Monto'].astype(float).sum():,.2f}")
+        print(f"\nTotal a reintegrar: {format_totals(totals_by_currency(reintegro_data, 'Monto', 'Moneda'))}")
         print(f"\nArchivos en: {reintegros_dir.absolute()}/")
         print(f"\n{'='*70}")
         print("PROXIMOS PASOS:")
@@ -414,9 +429,9 @@ def generate_reintegros(use_db=False, task_id=None, force=False, output_dir=None
         # Preview
         print("\n Vista previa de datos para reintegro:")
         print("-" * 70)
-        preview_df = reintegro_df[['Fecha', 'Tipo_Gasto', 'Monto', 'Archivo_PDF']].head(10)
+        preview_df = reintegro_df[['Fecha', 'Tipo_Gasto', 'Moneda', 'Monto', 'Archivo_PDF']].head(10)
         for _, row in preview_df.iterrows():
-            print(f"{row['Fecha']:12} | {row['Tipo_Gasto']:8} | ARS {row['Monto']:>10} | {row['Archivo_PDF']}")
+            print(f"{row['Fecha']:12} | {row['Tipo_Gasto']:8} | {row['Moneda']} {row['Monto']:>10} | {row['Archivo_PDF']}")
         if len(reintegro_df) > 10:
             print(f"... y {len(reintegro_df) - 10} mas en el CSV")
         print("-" * 70)
@@ -426,7 +441,7 @@ def generate_reintegros(use_db=False, task_id=None, force=False, output_dir=None
     return {
         'pdfs_generated': pdf_count,
         'pdfs_skipped': skipped_count,
-        'total_amount': total_amount,
+        'totals_by_currency': totals,
         'suspect_pdfs': [p.name for p in suspect_paths],
         'output_dir': str(reintegros_dir),
     }
