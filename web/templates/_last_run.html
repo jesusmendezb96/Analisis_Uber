@@ -1,0 +1,29 @@
+<!-- Last pipeline run: expects last_run, suggested_after_date, pending_pdfs -->
+<div class="alert {% if last_run and last_run.status == 'completed' %}alert-light border{% elif last_run and last_run.status == 'error' %}alert-danger{% else %}alert-secondary{% endif %} d-flex align-items-center" role="status">
+    <i class="bi bi-clock-history me-2 fs-5" aria-hidden="true"></i>
+    <div>
+        {% if last_run %}
+            <strong>Ultima corrida:</strong> {{ (last_run.finished_at or last_run.started_at)|fecha }}
+            | <strong>Rango:</strong> {{ last_run|rango }}
+            {% if last_run.status == 'completed' %}
+                | {{ last_run.pdfs_generated or 0 }} PDFs
+            {% elif last_run.status == 'running' %}
+                <span class="badge bg-warning text-dark">en ejecucion</span>
+            {% elif last_run.status == 'error' %}
+                <span class="badge bg-danger">error</span>
+                {% if last_run.error_message %}<small class="d-block">{{ last_run.error_message }}</small>{% endif %}
+            {% endif %}
+            <div class="small text-muted">
+                Proxima desde: {{ suggested_after_date|fecha }}. Si solapas fechas, los viajes que ya tienen PDF no se repiten.
+            </div>
+        {% else %}
+            <strong>El pipeline todavia no se ejecuto.</strong>
+        {% endif %}
+    </div>
+</div>
+{% if pending_pdfs %}
+<div class="alert alert-warning" role="status">
+    {{ pending_pdfs }} {{ 'viaje' if pending_pdfs == 1 else 'viajes' }} de Laburo sin PDF.
+    Para emitir solo los que faltan, sin importar la fecha, usa <strong>Generar PDFs</strong>.
+</div>
+{% endif %}

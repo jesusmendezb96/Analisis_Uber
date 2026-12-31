@@ -23,6 +23,10 @@ def create_app():
     from services.database import init_db
     init_db()
 
+    from web.run_history import format_date, format_run_range
+    app.add_template_filter(format_date, 'fecha')
+    app.add_template_filter(format_run_range, 'rango')
+
     # Register blueprints
     from web.routes.dashboard import bp as dashboard_bp
     from web.routes.trips import bp as trips_bp

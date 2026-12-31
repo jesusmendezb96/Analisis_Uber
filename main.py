@@ -378,7 +378,7 @@ Examples:
     parser.add_argument(
         '--web',
         action='store_true',
-        help='Launch web interface on localhost:5000'
+        help='Launch web interface on localhost:5100'
     )
 
     args = parser.parse_args()

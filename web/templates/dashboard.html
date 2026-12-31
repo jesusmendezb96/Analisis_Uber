@@ -3,6 +3,8 @@
 {% block content %}
 <h2 class="mb-4">Dashboard</h2>
 
+{% include "_last_run.html" %}
+
 <!-- Stats cards -->
 <div class="row mb-4">
     <div class="col-md-3">
@@ -79,11 +81,15 @@
                     <div class="d-flex align-items-end gap-2">
                         <div>
                             <label class="form-label small mb-1">Descargar emails desde:</label>
-                            <input type="date" name="after_date" class="form-control form-control-sm" value="2026-01-01">
+                            <input type="date" name="after_date" class="form-control form-control-sm" value="{{ suggested_after_date }}">
                         </div>
                         <div class="form-check mb-1">
                             <input class="form-check-input" type="checkbox" name="include_gmail" value="1" id="dashGmail" checked>
                             <label class="form-check-label" for="dashGmail">Incluir Gmail</label>
+                        </div>
+                        <div class="form-check mb-1">
+                            <input class="form-check-input" type="checkbox" name="force_pdfs" value="1" id="dashForce">
+                            <label class="form-check-label" for="dashForce">Regenerar PDFs ya emitidos</label>
                         </div>
                         <button type="submit" class="btn btn-dark btn-sm">
                             <i class="bi bi-play-circle"></i> Pipeline completo
@@ -173,41 +179,7 @@
 {% if recent_runs %}
 <div class="row">
     <div class="col-12">
-        <div class="card">
-            <div class="card-body">
-                <h5 class="card-title">Ejecuciones recientes</h5>
-                <table class="table table-sm">
-                    <thead>
-                        <tr>
-                            <th>Fecha</th>
-                            <th>Estado</th>
-                            <th>Emails</th>
-                            <th>Viajes</th>
-                            <th>PDFs</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {% for run in recent_runs %}
-                        <tr>
-                            <td>{{ run.started_at }}</td>
-                            <td>
-                                {% if run.status == 'completed' %}
-                                    <span class="badge bg-success">OK</span>
-                                {% elif run.status == 'running' %}
-                                    <span class="badge bg-warning">En curso</span>
-                                {% else %}
-                                    <span class="badge bg-danger">Error</span>
-                                {% endif %}
-                            </td>
-                            <td>{{ run.emails_downloaded }}</td>
-                            <td>{{ run.trips_parsed }}</td>
-                            <td>{{ run.pdfs_generated }}</td>
-                        </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-            </div>
-        </div>
+        {% include "_runs_table.html" %}
     </div>
 </div>
 {% endif %}

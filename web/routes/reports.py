@@ -1,8 +1,10 @@
 """Reports route - generate summary and PDFs."""
 from flask import Blueprint, render_template, send_file
+from datetime import datetime
 from pathlib import Path
-from services.database import get_summary_stats, get_all_trips, log_activity, get_last_pipeline_run
+from services.database import get_summary_stats, log_activity
 from services import task_runner
+from web.run_history import run_history_context
 
 _logged_tasks = set()  # Avoid duplicate logs from htmx polling
 
@@ -26,7 +28,7 @@ def index():
         summary_exists=summary_path.exists(),
         pdf_count=len(pdf_files),
         pdf_files=[str(f.relative_to(reintegro_dir)) for f in pdf_files],
-        last_run=get_last_pipeline_run(),
+        **run_history_context(limit=10),
     )
 
 
@@ -55,6 +57,7 @@ def generate_pdfs():
         generate_reintegros,
         use_db=True,
         force=force,
+        output_dir=Path('reintegros') / f"{datetime.now():%Y-%m-%d}_PDFs",
         description="Generando PDFs de reintegro"
     )
 
@@ -78,17 +81,23 @@ def task_status(task_id):
                 parts.append(f"{result['trips_parsed']} viajes parseados")
             if result.get('trips_categorized'):
                 parts.append(f"{result['trips_categorized']} categorizados")
-            if result.get('pdfs_generated'):
-                parts.append(f"{result['pdfs_generated']} PDFs generados")
+            if 'pdfs_generated' in result:
+                parts.append(f"{result['pdfs_generated']} PDFs nuevos")
             if result.get('pdfs_skipped'):
-                parts.append(f"{result['pdfs_skipped']} PDFs ya existentes")
+                parts.append(f"{result['pdfs_skipped']} ya tenian PDF")
+            if result.get('pdfs_failed'):
+                parts.append(f"[!] {result['pdfs_failed']} PDFs no se pudieron generar")
+            if result.get('gmail_warning'):
+                parts.append(f"[!] Descarga de Gmail incompleta: {result['gmail_warning']}")
             suspect_pdfs = result.get('suspect_pdfs') or []
             if suspect_pdfs:
                 parts.append(f"[!] {len(suspect_pdfs)} PDFs sospechosamente chicos: {', '.join(suspect_pdfs[:3])}{'...' if len(suspect_pdfs) > 3 else ''}")
+            has_warnings = bool(suspect_pdfs or result.get('pdfs_failed') or result.get('gmail_warning'))
             message = 'Completado: ' + ', '.join(parts) if parts else 'Completado'
         else:
             message = 'Completado'
             suspect_pdfs = []
+            has_warnings = False
 
         # Log once per task (htmx polls repeatedly)
         if task_id not in _logged_tasks:
@@ -102,13 +111,14 @@ def task_status(task_id):
                                  f'{pdfs} PDFs generados, {skipped} omitidos, {len(suspect_pdfs)} sospechosos en blanco',
                                  status='warning')
                 else:
-                    log_activity('generate_pdfs', f'{pdfs} PDFs generados, {skipped} omitidos')
+                    log_activity('generate_pdfs', f'{pdfs} PDFs generados, {skipped} omitidos',
+                                 status='warning' if has_warnings else 'success')
             else:
-                log_activity('pipeline', message, status='warning' if suspect_pdfs else 'success')
+                log_activity('pipeline', message, status='warning' if has_warnings else 'success')
 
         return render_template('_alert.html',
             message=message,
-            type='warning' if suspect_pdfs else 'success'
+            type='warning' if has_warnings else 'success'
         )
     elif status['status'] == 'error':
         if task_id not in _logged_tasks:
@@ -138,11 +148,21 @@ def run_pipeline():
 
     include_gmail = request.form.get('include_gmail') == '1'
     after_date = request.form.get('after_date') or None
+    force_pdfs = request.form.get('force_pdfs') == '1'
+
+    if include_gmail:
+        # Same pre-flight as /gmail/download: an expired token must be fixed first,
+        # otherwise the run would cover a range nobody downloaded.
+        from services.gmail_service import validate_credentials
+        valid, error = validate_credentials()
+        if not valid:
+            return render_template('_alert.html', message=error, type='danger')
 
     tid = task_runner.submit(
         run_full_pipeline,
         download_gmail=include_gmail,
         after_date=after_date,
+        force_pdfs=force_pdfs,
         description="Pipeline completo"
     )
 

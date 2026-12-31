@@ -1,0 +1,42 @@
+<!-- Pipeline history: expects recent_runs -->
+<div class="card">
+    <div class="card-body">
+        <h5 class="card-title">Ejecuciones recientes</h5>
+        <div class="table-responsive">
+            <table class="table table-sm mb-0">
+                <thead>
+                    <tr>
+                        <th>Fecha</th>
+                        <th>Rango</th>
+                        <th>Estado</th>
+                        <th>Gmail</th>
+                        <th>Emails</th>
+                        <th>Viajes nuevos</th>
+                        <th>PDFs</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for run in recent_runs %}
+                    <tr>
+                        <td>{{ run.started_at|fecha }}</td>
+                        <td>{{ run|rango }}</td>
+                        <td>
+                            {% if run.status == 'completed' %}
+                                <span class="badge bg-success">OK</span>
+                            {% elif run.status == 'running' %}
+                                <span class="badge bg-warning text-dark">En curso</span>
+                            {% else %}
+                                <span class="badge bg-danger">Error</span>
+                            {% endif %}
+                        </td>
+                        <td>{% if run.gmail_ok is none %}-{% elif run.gmail_ok %}Completo{% else %}Sin descarga completa{% endif %}</td>
+                        <td>{{ run.emails_downloaded }}</td>
+                        <td>{{ run.trips_parsed }}</td>
+                        <td>{{ run.pdfs_generated }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>

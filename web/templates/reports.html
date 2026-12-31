@@ -3,28 +3,7 @@
 {% block content %}
 <h2 class="mb-4">Reportes y Reintegros</h2>
 
-<!-- Last pipeline run -->
-<div class="alert {% if last_run and last_run.status == 'completed' %}alert-light border{% elif last_run and last_run.status == 'error' %}alert-danger{% else %}alert-secondary{% endif %} d-flex align-items-center" role="alert">
-    <i class="bi bi-clock-history me-2 fs-5"></i>
-    <div>
-        {% if last_run %}
-            <strong>Ultima ejecucion del pipeline:</strong>
-            {{ last_run.finished_at or last_run.started_at }}
-            {% if last_run.status == 'completed' %}
-                &mdash; {{ last_run.pdfs_generated or 0 }} PDFs generados,
-                {{ last_run.trips_parsed or 0 }} viajes parseados
-            {% elif last_run.status == 'running' %}
-                <span class="badge bg-warning text-dark">en ejecucion</span>
-            {% elif last_run.status == 'error' %}
-                <span class="badge bg-danger">error</span>
-                {% if last_run.error_message %}<small class="d-block">{{ last_run.error_message }}</small>{% endif %}
-            {% endif %}
-        {% else %}
-            <strong>El pipeline todavia no se ejecuto.</strong>
-            <span class="text-muted">Corre el pipeline completo abajo para generar los PDFs.</span>
-        {% endif %}
-    </div>
-</div>
+{% include "_last_run.html" %}
 
 <!-- Summary stats -->
 <div class="row mb-4">
@@ -81,12 +60,12 @@
         <div class="card h-100">
             <div class="card-body">
                 <h5 class="card-title"><i class="bi bi-file-pdf"></i> PDFs de Reintegro</h5>
-                <p class="text-muted">Genera PDFs de los recibos de Laburo, listos para el formulario de reintegros. Los PDFs que ya existen se omiten automaticamente.</p>
+                <p class="text-muted">Genera PDFs de los recibos de Laburo, listos para el formulario de reintegros. Solo se generan los viajes que todavia no tienen PDF, en una carpeta con la fecha de hoy.</p>
                 <form hx-post="/reports/generate-pdfs" hx-target="#action-area" hx-swap="innerHTML">
                     <div class="form-check mb-2">
                         <input class="form-check-input" type="checkbox" name="force_pdfs" value="1" id="forcePdfs">
                         <label class="form-check-label" for="forcePdfs">
-                            Regenerar todos (sobreescribir existentes)
+                            Regenerar todos (incluye los ya emitidos)
                         </label>
                     </div>
                     <button type="submit" class="btn btn-danger"
@@ -118,8 +97,14 @@
                 </div>
                 <div class="col-auto">
                     <label class="form-label small mb-1">Emails desde:</label>
-                    <input type="date" name="after_date" class="form-control form-control-sm" value="2026-01-01">
+                    <input type="date" name="after_date" class="form-control form-control-sm" value="{{ suggested_after_date }}">
                 </div>
+            </div>
+            <div class="form-check mb-3">
+                <input class="form-check-input" type="checkbox" name="force_pdfs" value="1" id="pipelineForce">
+                <label class="form-check-label" for="pipelineForce">
+                    Regenerar PDFs ya emitidos dentro del rango
+                </label>
             </div>
             <button type="submit" class="btn btn-dark">
                 <i class="bi bi-play-circle"></i> Ejecutar Pipeline
@@ -127,6 +112,10 @@
         </form>
     </div>
 </div>
+
+{% if recent_runs %}
+<div class="mb-4">{% include "_runs_table.html" %}</div>
+{% endif %}
 
 <!-- Existing PDFs -->
 {% if pdf_files %}

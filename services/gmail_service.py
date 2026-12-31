@@ -97,7 +97,7 @@ def get_gmail_service():
     if not CREDENTIALS_PATH.exists():
         raise FileNotFoundError(
             "credentials.json no encontrado en config/.\n"
-            "Sigue las instrucciones en SETUP_GMAIL.md para configurar Gmail API."
+            "Sigue la seccion Gmail API de README.md para configurar Gmail API."
         )
 
     from google.oauth2.credentials import Credentials

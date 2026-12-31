@@ -38,7 +38,7 @@ def _download_from_gmail(after_date):
     from services import gmail_service
 
     if not gmail_service.is_configured():
-        return False, 0, "Gmail no configurado (ver SETUP_GMAIL.md)"
+        return False, 0, "Gmail no configurado (ver README.md, seccion Gmail API)"
     try:
         # get_gmail_service() opens a browser and waits when the token is revoked,
         # which would leave a background run hanging. Validate first.

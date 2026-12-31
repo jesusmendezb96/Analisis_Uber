@@ -1,6 +1,7 @@
 """Dashboard route - main page with stats and quick actions."""
 from flask import Blueprint, render_template
-from services.database import get_summary_stats, get_available_months, get_pipeline_runs, get_activity_log
+from services.database import get_summary_stats, get_available_months, get_activity_log
+from web.run_history import run_history_context
 
 bp = Blueprint('dashboard', __name__)
 
@@ -10,7 +11,6 @@ def index():
     """Main dashboard with summary statistics."""
     stats = get_summary_stats()
     months = get_available_months()
-    recent_runs = get_pipeline_runs(limit=5)
     activity_log = get_activity_log(limit=15)
 
     # Calculate totals for display
@@ -21,9 +21,9 @@ def index():
     return render_template('dashboard.html',
         stats=stats,
         months=months,
-        recent_runs=recent_runs,
         activity_log=activity_log,
         total_laburo=total_laburo,
         total_personal=total_personal,
         total_all=total_all,
+        **run_history_context(limit=5),
     )

@@ -399,7 +399,7 @@ def generate_reintegros(use_db=False, task_id=None, force=False, output_dir=None
     suspect_paths = []
     if html_pdf_pairs:
         print(f"\nGenerando {len(html_pdf_pairs)} PDFs nuevos...")
-        if skipped_count > 0 and not use_db:
+        if skipped_count > 0:
             print(f"  ({skipped_count} PDFs ya existentes omitidos)")
         result = convert_htmls_to_pdfs(html_pdf_pairs, task_id=task_id)
         pdf_count = result['success_count']
