@@ -11,8 +11,9 @@ Incluye interfaz web local, integracion con Gmail API para descarga automatica, 
 - **Deduplicacion automatica** via constraints de base de datos
 - **Auto-categorizacion** de viajes (Laburo/Personal) basada en direcciones configurables
 - **Interfaz web** local con Bootstrap + htmx para revision y edicion de categorias
-- **Generacion de PDFs** con Playwright (Chromium headless, batch optimizado, skip de existentes)
+- **Generacion de PDFs** con Playwright (Chromium headless, batch optimizado, un PDF por viaje aunque se solapen fechas)
 - **Registro de actividad** en el dashboard con historial de todas las operaciones
+- **Historial de corridas** con el rango de fechas cubierto y la proxima fecha sugerida
 - **Pipeline unificado** que ejecuta todo el flujo con un click o un comando
 - **CLI backward-compatible** con el flujo manual original
 
@@ -60,12 +61,12 @@ Para habilitar la descarga automatica desde Gmail:
 python main.py --web
 ```
 
-Abre http://localhost:5000 con:
+Abre http://localhost:5100 con:
 
-- **Dashboard** - Estadisticas generales, desglose por mes, registro de actividad
+- **Dashboard** - Ultima corrida y su rango, estadisticas generales, desglose por mes, registro de actividad
 - **Viajes** - Tabla completa con edicion inline de categorias (dropdown por fila)
 - **Gmail** - Descargar recibos con selector de fecha
-- **Reportes** - Generar summary, PDFs (con skip de existentes), o ejecutar pipeline completo
+- **Reportes** - Generar summary, PDFs pendientes, ejecutar pipeline completo e historial de corridas
 - **Configuracion** - Editar direcciones de trabajo/casa, resetear datos
 
 ### Opcion B: Pipeline automatizado por CLI
@@ -104,9 +105,10 @@ python generar_reintegros.py    # Generar PDFs de reintegro
 | `python main.py --summary --db` | Generar summary desde base de datos |
 | `python main.py --download` | Descargar recibos nuevos de Gmail |
 | `python main.py --pipeline` | Pipeline completo automatizado |
-| `python main.py --web` | Lanzar interfaz web en localhost:5000 |
+| `python main.py --web` | Lanzar interfaz web en localhost:5100 |
 | `python run_web.py` | Lanzar web (abre browser automaticamente) |
 | `python migrate_csv.py` | Migrar CSV existente a SQLite (una sola vez) |
+| `python migrate_pdf_history.py` | Actualizar una base anterior a la v2.3 (simula; `--apply` escribe) |
 | `python auto_categorize.py` | Auto-categorizar CSV directo |
 | `python auto_categorize.py --db` | Auto-categorizar en base de datos |
 
@@ -130,7 +132,7 @@ Analisis_Uber/
 ├── config/                     # Configuracion
 │   ├── credentials.json        # Gmail OAuth (no versionado)
 │   ├── token.json              # Token auto-generado (no versionado)
-│   └── settings.json           # Direcciones de trabajo/casa
+│   └── settings.json           # Direcciones de trabajo/casa (no versionado)
 │
 ├── data/                       # Base de datos SQLite (no versionado)
 ├── services/                   # Logica de negocio
@@ -149,6 +151,8 @@ Analisis_Uber/
 ├── generar_reintegros.py       # Generador de PDFs
 ├── auto_categorize.py          # Categorizacion (wrapper legacy)
 ├── migrate_csv.py              # Migracion CSV -> SQLite
+├── migrate_pdf_history.py      # Migracion de rangos y PDFs a v2.3
+├── tests/                      # python -m pytest
 └── run_web.py                  # Entry point web
 ```
 
@@ -158,7 +162,7 @@ SQLite con WAL mode. Cuatro tablas:
 
 - **trips** - Viajes con deduplicacion `UNIQUE(date, service, amount, origin, destination)`
 - **downloaded_emails** - Tracking de emails descargados (evita re-descargas)
-- **pipeline_runs** - Historial de ejecuciones del pipeline
+- **pipeline_runs** - Historial de ejecuciones del pipeline, con rango de fechas
 - **activity_log** - Registro de todas las operaciones (visible en Dashboard)
 
 Fechas almacenadas como `YYYY-MM-DD` (ISO 8601).
@@ -189,11 +193,11 @@ Copiar `config/settings.example.json` a `config/settings.json` y completar con l
 
 ## Archivos de Reintegro
 
-Al generar PDFs, se crean en `reintegros/`:
+Cada corrida con viajes nuevos crea una carpeta fechada en `reintegros/`, por ejemplo `2026-05-30_Pipeline_2026-03-01_a_2026-05-30/`:
 
 | Archivo | Contenido |
 |---------|-----------|
-| `01_20260105_Uber_ARS_24757.pdf` | PDF del recibo (numerado cronologicamente) |
+| `01_20260105_Uber_ARS_24757.pdf` | PDF del recibo (numerado dentro de la carpeta) |
 | `recibos_html/*.html` | HTMLs de respaldo |
 | `reintegro_data.csv` | CSV con datos para copiar al formulario corporativo |
 | `INSTRUCCIONES.txt` | Guia de carga paso a paso |
@@ -211,7 +215,8 @@ El CSV de reintegro incluye: Fecha, Tipo_Gasto, Servicio, Monto, Moneda, Archivo
 | Playwright no instalado | `pip install playwright && python -m playwright install chromium` |
 | Gmail descarga emails que no son recibos | El filtro usa `subject:"Tu viaje"` + keywords anti-promo. Verificar en `/settings` |
 | Direccion de trabajo no reconocida | Agregar en `config/settings.json` o desde la web en `/settings` (normalizada, sin acentos) |
-| PDFs no se regeneran al presionar "Generar PDFs" | Los PDFs existentes se omiten automaticamente. Marcar "Regenerar todos" para forzar |
+| PDFs no se regeneran al presionar "Generar PDFs" | Solo se emiten viajes sin PDF registrado. Marcar "Regenerar todos" para forzar |
+| "Hay PDFs anteriores sin registrar" | Cerrar la web y ejecutar `python migrate_pdf_history.py --apply` |
 
 ## Privacidad y Seguridad
 

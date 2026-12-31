@@ -2,8 +2,8 @@
 
 > Documento interno para desarrollo con Claude Code. Contiene arquitectura, decisiones tecnicas, logica de negocio y guia de mantenimiento.
 
-**Version:** 2.2
-**Ultima actualizacion:** 2026-03-02
+**Version:** 2.3
+**Ultima actualizacion:** 2026-12-30
 **Status:** Produccion
 
 ---
@@ -22,7 +22,7 @@ Gmail (emails .eml)
     v
 [gmail_service.py] -- OAuth2 --> Gmail API (readonly)
     |                             Filtro: subject:"Tu viaje" from:noreply@uber.com OR from:didi@...
-    |                             Filtro anti-promo: excluye "cuesta menos", "OFF", "descuento"
+    |                             Filtro anti-promo por palabra completa (ver 2.4)
     v
 receipts/*.eml (archivos raw)
     |
@@ -30,7 +30,7 @@ receipts/*.eml (archivos raw)
 [parser.py] -- BeautifulSoup4 --> Extrae: fecha, origen, destino, monto, moneda, servicio
     |                              Uber: data-testid attrs + address-point-desc class
     |                              Didi: text parsing con regex (fechas en espanol, montos con $)
-    |                              FECHA: parsedate_to_datetime() -> convertir a AR (UTC-3) antes de extraer
+    |                              FECHA Uber: hora del cobro; fallback header Date en UTC-3
     v
 [database.py] -- SQLite WAL --> data/expense_tracker.db
     |                            UNIQUE(date, service, amount, origin, destination) = deduplicacion
@@ -45,6 +45,7 @@ receipts/*.eml (archivos raw)
     v
 [generar_reintegros.py] -- Playwright (Chromium headless) --> reintegros/*.pdf
                             Batch mode: 1 browser instance para N PDFs
+                            Solo viajes sin pdf_path; carpeta fechada por corrida
                             Naming: {counter:02d}_{YYYYMMDD}_{service}_{currency}_{amount}.pdf
 ```
 
@@ -65,10 +66,11 @@ receipts/*.eml (archivos raw)
 
 ```
 Analisis_Uber/
-├── config/                          # Configuracion (excluido de git excepto settings.json)
+├── config/                          # Configuracion (excluido de git excepto settings.example.json)
 │   ├── credentials.json             # Gmail OAuth client secret (usuario provee, NO en git)
 │   ├── token.json                   # Auto-generado por OAuth flow (NO en git)
-│   └── settings.json                # Direcciones de trabajo/casa (NO en git, local)
+│   ├── settings.json                # Direcciones de trabajo/casa (NO en git, local)
+│   └── settings.example.json        # Plantilla versionada, sin datos reales
 │
 ├── data/                            # Base de datos (NO en git)
 │   └── expense_tracker.db           # SQLite - fuente de verdad en modo v2
@@ -82,7 +84,8 @@ Analisis_Uber/
 │   └── task_runner.py               # ThreadPoolExecutor wrapper
 │
 ├── web/                             # Interfaz web Flask
-│   ├── __init__.py                  # App factory con blueprints
+│   ├── __init__.py                  # App factory con blueprints y filtros Jinja (fecha, rango)
+│   ├── run_history.py               # Datos del panel "Ultima corrida" y del historial
 │   ├── routes/
 │   │   ├── dashboard.py             # GET / - stats y acciones rapidas
 │   │   ├── trips.py                 # GET/POST /trips - tabla con edicion htmx
@@ -98,6 +101,8 @@ Analisis_Uber/
 │       ├── settings.html            # Direcciones + estado sistema + reset
 │       ├── _trip_row.html           # Partial htmx: fila completa (swap outerHTML)
 │       ├── _trip_row_content.html   # Partial: contenido interno de fila
+│       ├── _last_run.html           # Partial: ultima corrida, rango, proxima fecha, pendientes
+│       ├── _runs_table.html         # Partial: historial de corridas
 │       ├── _alert.html              # Partial: alerta Bootstrap dismissible
 │       └── _task_status.html        # Partial: spinner + polling htmx cada 2s
 │
@@ -106,6 +111,9 @@ Analisis_Uber/
 ├── generar_reintegros.py            # Generador de PDFs (CSV o DB mode)
 ├── auto_categorize.py               # Wrapper legacy de services/categorizer
 ├── migrate_csv.py                   # Migracion unica CSV -> SQLite
+├── migrate_pdf_history.py           # Migracion unica: rangos y PDFs anteriores a la v2.3
+├── tests/                           # pytest + 2 checks ejecutables con python -m (ver 1.6)
+├── docs/superpowers/                # Disenos y planes de cambios
 ├── run_web.py                       # Entry point web (abre browser en puerto 5100)
 ├── start_app.bat                    # Launcher Windows (cd correcto + python run_web.py)
 ├── requirements.txt                 # Dependencias Python
@@ -114,16 +122,26 @@ Analisis_Uber/
 
 ### 1.5 Git hooks (setup obligatorio post-clone)
 
-El bug "PDFs en blanco" volvio 3 veces en 4 meses. Para que la 4ta no llegue a master, hay un `pre-push` hook en `.githooks/` que corre el test de regresion antes de cada push que toque archivos del pipeline (parser, generador de PDFs, requirements).
+El bug "PDFs en blanco" volvio 3 veces en 4 meses. Para que la 4ta no llegue a master, hay un `pre-push` hook en `.githooks/` que corre los tests antes de cada push que toque codigo Python, templates o requirements.
 
 **Setup despues de clonar el repo (una sola vez):**
 ```bash
 git config core.hooksPath .githooks
 ```
 
-`core.hooksPath` es config local, no se commitea — cada clon nuevo tiene que hacerlo. El hook se autoskipea si no tocas archivos del pipeline.
+`core.hooksPath` es config local, no se commitea — cada clon nuevo tiene que hacerlo. El hook se saltea si solo cambia documentacion.
 
 Para pushear salteando el hook (solo si sabes lo que haces): `git push --no-verify`.
+
+### 1.6 Tests
+
+```bash
+python -m pytest                          # suite, con DB y carpetas temporales
+python -m tests.test_pipeline_output_dir  # carpeta fechada (pytest no lo ejecuta)
+python -m tests.test_pdf_generation       # PDFs reales con Chromium (pytest no lo ejecuta)
+```
+
+`test_pdf_generation` usa `.eml` reales de `receipts/`. En un worktree sin recibos imprime `[SKIP]` y sale con 0: eso no valida nada.
 
 ---
 
@@ -137,17 +155,22 @@ Para pushear salteando el hook (solo si sabes lo que haces): `git push --no-veri
 3. Contenido HTML contiene "uber" o "didi"/"pone tu precio"
 
 **Uber** - Extraccion por data-testid attributes:
-- Monto: `data-testid="total_fare_amount"` -> regex `(ARS|USD|EUR)\s*\$?\s*([\d,]+\.?\d*)`
+- Monto: `data-testid="total_fare_amount"` -> regex `(ARS|USD|EUR|BRL|R\$)\s*\$?\s*([\d.,]+)` -> `parse_amount()`
 - Direcciones: `class="address-point-desc"` (indice 0=origen, 1=destino)
-- Fecha: `email.utils.parsedate_to_datetime(date_str)` -> `.astimezone(UTC-3)` -> `%Y-%m-%d`
-  - Fallback: `data-testid="payments_0_date_time"` (ya en hora local AR)
+- Fecha: `data-testid="payments_0_date_time"` (hora local del cobro)
+  - Fallback: header `Date` del email -> `.astimezone(UTC-3)`. Es la fecha de envio, que puede ser dias posterior al viaje
+  - No usar `header_date`: en viajes programados es la hora de la reserva
 
 **Didi** - Extraccion por text parsing:
-- Monto: Linea despues de "Total" -> regex `\$\s*([\d,]+\.?\d*)`
+- Monto: Linea despues de "Total" -> regex `\$\s*([\d.,]+)` -> `parse_amount()`
 - Direcciones: Despues de patrones de hora `\d{1,2}:\d{2}\s*(?:am|pm)`, tomar lineas siguientes
 - Fecha: Regex `(\d+)\s+(\w+)[,\s]+(\d{4})` con mapa de meses en espanol
 
-**CRITICO - Timezone:** Uber envia emails con header `Date` en UTC (`+0000`). Argentina es UTC-3. Un viaje a las 22:00 AR tiene timestamp UTC del dia siguiente. Usar siempre `parsedate_to_datetime()` y convertir a AR antes de extraer la fecha. Si se stripea el timezone sin convertir, los viajes nocturnos quedan guardados con fecha incorrecta (+1 dia).
+**Montos (`parse_amount()`):** Didi paso al formato argentino en Nov 2026 (`$26.500`, `$48.079,25`); se aceptan ambos formatos. Con los dos separadores, el ultimo es el decimal. Con uno solo, son miles si se repite o si lo siguen exactamente 3 digitos.
+
+**Recibos sin fecha o monto:** se informan como `failed`, no se insertan y se reintentan en la proxima corrida.
+
+**CRITICO - Timezone (fallback):** Uber envia emails con header `Date` en UTC (`+0000`). Argentina es UTC-3. Un viaje a las 22:00 AR tiene timestamp UTC del dia siguiente. Si se usa el header, aplicar `parsedate_to_datetime()` y convertir a AR antes de extraer la fecha. Si se stripea el timezone sin convertir, los viajes nocturnos quedan guardados con fecha incorrecta (+1 dia).
 
 ### 2.2 Categorizacion (`services/categorizer.py`)
 
@@ -187,6 +210,8 @@ Ver `config/settings.example.json` para el formato esperado.
 1. **Por filename:** `parse_all_receipts(use_db=True)` saltea archivos cuyo `filename` ya existe en la tabla `trips`. Previene re-parseo en cada pipeline run.
 2. **Por contenido:** `UNIQUE(date, service, amount, origin, destination)` + `INSERT OR IGNORE`. Cubre casos donde el mismo viaje llega con distinto filename.
 
+Los avisos de "Error de pago" de Uber son recibos del mismo viaje: se descartan por contenido. Como su filename nunca entra en `trips`, se vuelven a parsear y contar como duplicados en cada corrida; es esperable.
+
 **En modo CSV legacy:** Key compuesta `date|service|amount|origin|destination`, `drop_duplicates(keep='first')`.
 
 **CRITICO:** Si se corrigen fechas en la DB manualmente y despues se re-ejecuta el pipeline con el servidor Flask viejo en memoria (sin reiniciar), el parser viejo puede retornar fechas diferentes a las corregidas, bypasseando el UNIQUE constraint e insertando duplicados. **Siempre reiniciar el servidor despues de cambios en parser.py.**
@@ -199,22 +224,41 @@ subject:"Tu viaje" (from:noreply@uber.com OR from:didi@ar.didiglobal.com)
 ```
 
 **Filtro post-descarga** (excluye promos que pasan el query):
-- Keywords bloqueadas: "cuesta menos", "OFF", "descuento", "promo", "gratis", "regalo"
+- `is_promo_subject()`: "cuesta menos", "off", "descuento", "promo", "gratis", "regalo", como palabras completas
+
+**Fecha desde:** Gmail interpreta `after:` como medianoche PST (4-5 h despues que en Argentina). `search_receipts()` pide desde el dia anterior para no perder madrugadas; lo ya descargado se omite por `message_id`.
 
 **Tracking:** Tabla `downloaded_emails` con `message_id` como PK evita re-descargas.
 
-**Auth flow:** OAuth2 con scope `gmail.readonly`. Primera vez abre browser, despues auto-refresh via `token.json`.
+**Auth flow:** OAuth2 con scope `gmail.readonly`. Primera vez abre browser, despues auto-refresh via `token.json`. Con el token revocado, `get_gmail_service()` abre el browser y espera: en segundo plano hay que llamar antes a `validate_credentials()`.
 
 **Filenames de .eml:** Generados desde el subject del email con `safe_subject` (solo alfanumerico + espacios). Subjects con no-breaking spaces (`\xa0`) producen palabras concatenadas (ej: `Tu viajeUber del...`). No afecta el parsing ya que la deteccion de servicio usa el header `From`, no el filename.
 
-### 2.5 Generacion de PDFs (`generar_reintegros.py`)
+### 2.5 Rango de cada corrida (`services/pipeline.py`)
+
+- Cada corrida guarda `date_from` (la fecha elegida; `NULL` = desde el inicio) y `date_to` (dia de la corrida).
+- `gmail_ok = 1` solo si la descarga se pidio y termino sin errores. Si falla, la corrida sigue con los recibos existentes y muestra un aviso.
+- **Fecha sugerida** (`get_suggested_after_date()`): el `date_to` mas reciente entre corridas completadas con `gmail_ok = 1`. No avanzar con las demas: dejaria un periodo sin descargar.
+- La fecha inicial filtra emails por fecha de recepcion y PDFs por fecha de viaje. Un viaje anterior al rango que sigue sin PDF aparece en el aviso de pendientes y se emite con "Generar PDFs".
+
+### 2.6 Generacion de PDFs (`generar_reintegros.py`)
 
 **Batch mode:** Una sola instancia de Chromium para todos los PDFs.
 
-**Skip de PDFs existentes:** Antes de generar cada PDF, verifica si ya existe en `reintegros/`. Si existe, lo omite. Parametro `force=True` para regenerar todos. En la web, checkbox "Regenerar todos (sobreescribir existentes)".
+**Un PDF por viaje (modo DB):** se genera PDF solo para viajes Laburo sin `trips.pdf_path`. Decide la DB, no el disco: mover o borrar una carpeta no provoca regeneracion, y solapar rangos no repite PDFs.
+- `pdf_path` se guarda solo si el PDF paso la validacion (`ok_paths`). Los fallidos o sospechosos quedan pendientes y se reintentan reusando el mismo nombre.
+- `force=True` (casillas "Regenerar" de la web) vuelve a emitir tambien los registrados.
+- Sin viajes nuevos no se crea carpeta y `output_dir` es `None`.
+- El modo CSV legacy no registra nada: omite segun exista el archivo.
+
+**Carpetas de salida:**
+- Pipeline con rango: `reintegros/{fecha}_Pipeline_{desde}_a_{fecha}/`; sin rango: `reintegros/{fecha}_Pipeline/`
+- Boton "Generar PDFs" (todos los pendientes, sin rango): `reintegros/{fecha}_PDFs/`
+- CLI `python generar_reintegros.py` (CSV): `reintegros/`
 
 **Naming:** `{counter:02d}_{YYYYMMDD}_{service}_{currency}_{amount:.0f}.pdf`
-- Counter es secuencial en orden cronologico. Si cambia la cantidad de Laburo trips (nuevos o reclasificados), los counters cambian y los PDFs viejos con counter incorrecto quedan huerfanos. Usar `force=True` despues de cambios de categorizacion.
+- El counter es por carpeta. Otra corrida en la misma carpeta continua la numeracion, asi que un viaje reclasificado tarde puede quedar fuera de orden cronologico.
+- `reintegro_data.csv` lista todos los PDFs de la carpeta, no solo los de la ultima corrida.
 
 **Settings PDF:** A4, margins 1cm, `print_background=True` para colores/imagenes.
 
@@ -244,6 +288,8 @@ trips (
     needs_review    INTEGER DEFAULT 0,      -- 1 si necesita revision manual
     created_at      TEXT,
     updated_at      TEXT,
+    pdf_path        TEXT,                    -- PDF emitido y validado (ruta POSIX relativa); NULL = pendiente
+    pdf_generated_at TEXT,                   -- hora local
     UNIQUE(date, service, amount, origin, destination)
 )
 
@@ -265,7 +311,11 @@ pipeline_runs (
     duplicates_skipped INTEGER,
     trips_categorized INTEGER,
     pdfs_generated  INTEGER,
-    error_message   TEXT
+    error_message   TEXT,
+    date_from       TEXT,                   -- inicio del rango; NULL = desde el inicio
+    date_to         TEXT,                   -- fin del rango; NULL = corrida anterior a la v2.3
+    gmail_ok        INTEGER,                -- 1 = descarga de Gmail completa
+    pdf_folder      TEXT                    -- NULL si no emitio PDFs
 )
 
 activity_log (
@@ -277,6 +327,10 @@ activity_log (
     details         TEXT                    -- metadata opcional
 )
 ```
+
+**Columnas nuevas:** declararlas en `_ADDED_COLUMNS`; `init_db()` las agrega a bases existentes.
+
+**`PRAGMA user_version`:** `1` indica que `trips.pdf_path` es confiable. Una DB anterior a la v2.3 queda en `0` hasta correr `migrate_pdf_history.py --apply`; mientras tanto, si hay PDFs en `reintegros/`, el generador se niega a correr para no emitir todo de nuevo.
 
 ### 3.2 Formato de Fechas
 
@@ -298,6 +352,7 @@ activity_log (
 | POST | `/trips/auto-categorize` | Auto-categorizar todos | HX-Redirect a /trips |
 | POST | `/trips/export-csv` | Exportar DB a CSV | Partial `_alert.html` |
 | GET | `/gmail/` | Estado Gmail + historial | HTML completo |
+| POST | `/gmail/authenticate` | Re-autenticar Gmail (abre browser, bloquea) | Partial `_alert.html` |
 | POST | `/gmail/download` | Iniciar descarga background | Partial `_task_status.html` |
 | GET | `/gmail/task-status/<id>` | Polling de progreso | Partial (alert o status) |
 | GET | `/reports/` | Pagina de reportes | HTML completo |
@@ -349,6 +404,7 @@ python main.py --pipeline       # v2: download + parse + categorize + summary + 
 python main.py --web            # v2: Flask en localhost:5100
 python run_web.py               # v2: igual que --web (abre browser automaticamente)
 python migrate_csv.py           # Migracion unica CSV -> SQLite
+python migrate_pdf_history.py   # Migracion unica a v2.3: simula; con --apply copia la DB y escribe
 python auto_categorize.py       # v1: categorizar CSV directo
 python auto_categorize.py --db  # v2: categorizar en SQLite
 ```
@@ -371,7 +427,10 @@ python auto_categorize.py --db  # v2: categorizar en SQLite
 | Duplicados en DB tras fix de parser | Flask cached old parser; pipeline re-parseaba todos los .eml | `parse_all_receipts` skipea filenames ya en DB; reiniciar server tras cambios |
 | Categorizacion manual sobreescrita | `update_trip_category` no reseteaba `auto_categorized` | Ahora setea `auto_categorized=0`; el pipeline respeta categorias manuales |
 | PDFs faltantes en background thread | `networkidle` bloqueaba en recursos externos del HTML | Cambiado a `domcontentloaded` + timeout 20s + rutas absolutas |
-| Counter de PDFs incorrecto tras cambios | Nuevos trips cambian el orden; PDFs viejos con numero viejo quedan huerfanos | Regenerar con `force=True` despues de reclasificaciones |
+| PDFs repetidos al solapar fechas | El skip miraba solo la carpeta de destino, que cambia en cada corrida | Registro por viaje en `trips.pdf_path` |
+| Meses sin descargar sin que se note | El pipeline ignoraba fallos de Gmail y quedaba "completed" | `gmail_ok` + aviso; la fecha sugerida no avanza |
+| "Hay PDFs anteriores sin registrar" | DB anterior a la v2.3 | `python migrate_pdf_history.py --apply` con el servidor detenido |
+| Montos Didi 1000 veces menores | Formato argentino leido como decimal | `parse_amount()` |
 | PDFs en blanco / sin texto (bug recurrente) | Uber emails: 8 `@font-face` desde CDN + `prefers-color-scheme:dark` CSS. Con `domcontentloaded` las fuentes no cargan a tiempo; dark mode pinta texto blanco que no se ve | `_prepare_html_for_pdf()` inyecta `font-family: Arial !important` + neutraliza dark mode. `new_page(color_scheme='light')` como defensa adicional. Validacion post-generacion: PDFs < `MIN_PDF_BYTES` (30KB) se marcan como sospechosos y se muestran en la UI. Test de regresion en `tests/test_pdf_generation.py` |
 
 ---
@@ -389,9 +448,9 @@ python auto_categorize.py --db  # v2: categorizar en SQLite
 7. **htmx:** No se necesita JavaScript custom para la UI interactiva
 8. **Fechas en DB:** Siempre `YYYY-MM-DD` en **hora local Argentina (UTC-3)**, no UTC
 9. **`parser.py`:** `extract_html_from_eml()` (publica) wrappea `_extract_html_from_eml()` (privada)
-10. **Playwright batch:** `convert_htmls_to_pdfs()` recibe lista de `(html, pdf_path)` tuples. Devuelve `dict` con `success_count` y `suspect_paths` (PDFs < `MIN_PDF_BYTES`). ANTES devolvia `int` — si lees codigo viejo que asigna `pdf_count = convert_htmls_to_pdfs(...)`, hay que migrarlo
+10. **Playwright batch:** `convert_htmls_to_pdfs()` recibe lista de `(html, pdf_path)` tuples. Devuelve `dict` con `success_count`, `suspect_paths` (no pasaron la validacion) y `ok_paths` (validados). ANTES devolvia `int` — si lees codigo viejo que asigna `pdf_count = convert_htmls_to_pdfs(...)`, hay que migrarlo
 10.1 **PDFs en blanco — bug recurrente (3ra vez en 4 meses):** Uber tiene `@font-face` desde CDN + `prefers-color-scheme:dark`. NO TOCAR `_prepare_html_for_pdf()` ni `color_scheme='light'` sin entender por que existen. Si cambias algo en el pipeline de PDFs, **correr `python -m tests.test_pdf_generation` antes de mergear**
-11. **PDF skip:** `generate_reintegros(force=False)` omite PDFs existentes. Checkbox en web para forzar regeneracion
+11. **PDF skip:** en DB, `generate_reintegros(force=False)` omite viajes con `pdf_path`, aunque el archivo ya no este. Ver 2.6
 12. **Activity log:** `log_activity(action_type, description)` registra operaciones. Se muestra en Dashboard
 13. **Timestamps:** `log_activity()` usa `datetime.now()` de Python (hora local), NO `datetime('now')` de SQLite (UTC)
 14. **Testing:** NUNCA hacer POST a `/settings/save` o `/settings/reset` en tests automatizados (destruye datos reales)

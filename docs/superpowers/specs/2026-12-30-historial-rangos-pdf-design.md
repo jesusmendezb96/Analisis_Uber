@@ -1,6 +1,6 @@
 # Historial de rangos y registro de PDFs por viaje
 
-**Estado:** pendiente de aprobacion
+**Estado:** aprobado e implementado (2026-12-30)
 
 ## Intencion
 Saber que fechas cubrio cada corrida del pipeline y que solapar fechas no

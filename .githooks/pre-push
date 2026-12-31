@@ -13,20 +13,19 @@
 
 set -e
 
-# Solo correr si tocamos archivos relevantes al pipeline de PDFs.
-# Si solo cambias docs o web/, no tiene sentido frenar el push.
-RELEVANT_PATTERN='^(generar_reintegros\.py|parser\.py|services/pipeline\.py|tests/test_(pdf_generation|pipeline_output_dir)\.py|requirements\.txt)$'
+# Si solo cambia documentacion, no tiene sentido frenar el push.
+RELEVANT_PATTERN='(\.py|\.html|^requirements\.txt|^\.githooks/pre-push)$'
 
 CHANGED=$(git diff --name-only @{push} HEAD 2>/dev/null || git diff --name-only origin/HEAD HEAD 2>/dev/null || echo "")
 
 if [ -n "$CHANGED" ]; then
     if ! echo "$CHANGED" | grep -qE "$RELEVANT_PATTERN"; then
-        # Ninguno de los archivos del pipeline cambio; skip
+        # Solo documentacion; skip
         exit 0
     fi
 fi
 
-echo "[pre-push] Cambios en el pipeline de PDFs detectados. Corriendo test de regresion..."
+echo "[pre-push] Cambios de codigo detectados. Corriendo tests..."
 
 if ! command -v python >/dev/null 2>&1; then
     echo "[pre-push] WARNING: python no esta en PATH. No puedo correr el test." >&2
@@ -34,6 +33,14 @@ if ! command -v python >/dev/null 2>&1; then
     exit 0
 fi
 
+if ! python -m pytest -q; then
+    echo "" >&2
+    echo "[pre-push] FALLO la suite de tests (requiere: pip install pytest)." >&2
+    echo "[pre-push] Si REALMENTE necesitas pushear (no recomendado): git push --no-verify" >&2
+    exit 1
+fi
+
+# pytest no ejecuta estos dos: son scripts con main()
 if ! python -m tests.test_pdf_generation; then
     echo "" >&2
     echo "[pre-push] FALLO el test de regresion de PDFs." >&2

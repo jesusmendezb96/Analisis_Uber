@@ -18,30 +18,30 @@
 
 ## Tareas
 ### 1. Persistencia (`services/database.py`, `tests/test_run_history.py`)
-- [ ] `init_db()` agrega columnas faltantes sin perder datos.
-- [ ] `start_pipeline_run(date_from=None, date_to=None) -> int`
-- [ ] `finish_pipeline_run` guarda `gmail_ok` y `pdf_folder` desde `stats`.
-- [ ] `get_suggested_after_date() -> str | None`
-- [ ] `record_trip_pdf(trip_id, pdf_path)`, `get_trips_with_pdf_in(folder) -> list[dict]`
-- [ ] `count_laburo_without_pdf() -> int`
+- [x] `init_db()` agrega columnas faltantes sin perder datos.
+- [x] `start_pipeline_run(date_from=None, date_to=None) -> int`
+- [x] `finish_pipeline_run` guarda `gmail_ok` y `pdf_folder` desde `stats`.
+- [x] `get_suggested_after_date() -> str | None`
+- [x] `record_trip_pdf(trip_id, pdf_path)`, `get_trips_with_pdf_in(folder) -> list[dict]`
+- [x] `count_laburo_without_pdf() -> int`
 
 ### 2. Generador (`generar_reintegros.py`, `tests/test_pdf_tracking.py`)
-- [ ] `convert_htmls_to_pdfs` agrega `ok_paths` (creados y validados).
-- [ ] En DB genera solo viajes sin `pdf_path`, salvo `force=True`.
-- [ ] Numeracion continua por carpeta; CSV con todos los viajes de la carpeta.
-- [ ] Sin viajes nuevos: `output_dir=None` y no crea carpeta. Agrega `pdfs_failed`.
+- [x] `convert_htmls_to_pdfs` agrega `ok_paths` (creados y validados).
+- [x] En DB genera solo viajes sin `pdf_path`, salvo `force=True`.
+- [x] Numeracion continua por carpeta; CSV con todos los viajes de la carpeta.
+- [x] Sin viajes nuevos: `output_dir=None` y no crea carpeta. Agrega `pdfs_failed`.
 
 ### 3. Pipeline y Gmail (`services/pipeline.py`, `services/gmail_service.py`)
-- [ ] `run_full_pipeline(..., force_pdfs=False)` guarda el rango al iniciar.
-- [ ] `gmail_ok` solo si la descarga se pidio y termino sin errores; `gmail_warning` si fallo.
+- [x] `run_full_pipeline(..., force_pdfs=False)` guarda el rango al iniciar.
+- [x] `gmail_ok` solo si la descarga se pidio y termino sin errores; `gmail_warning` si fallo.
 
 ### 4. Web (`web/`, `tests/test_web_run_history.py`)
-- [ ] Parciales `_last_run.html` y `_runs_table.html`, compartidos por Dashboard y Reportes.
-- [ ] Fecha sugerida y casilla de regenerar en ambos formularios; aviso de pendientes.
+- [x] Parciales `_last_run.html` y `_runs_table.html`, compartidos por Dashboard y Reportes.
+- [x] Fecha sugerida y casilla de regenerar en ambos formularios; aviso de pendientes.
 
 ### 5. Migracion (`migrate_pdf_history.py`, `tests/test_migrate_pdf_history.py`)
-- [ ] Simulacion sin escribir; `--apply` con copia previa; idempotente; informa ambiguos.
-- [ ] Validar sobre una copia de la DB real.
+- [x] Simulacion sin escribir; `--apply` con copia previa; idempotente; informa ambiguos.
+- [x] Validar sobre una copia de la DB real.
 
 ### 6. Documentacion y hook
-- [ ] Contrastar `CLAUDE.md` y README con el codigo; sumar tests al pre-push.
+- [x] Contrastar `CLAUDE.md` y README con el codigo; sumar tests al pre-push.
