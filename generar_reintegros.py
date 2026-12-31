@@ -4,6 +4,7 @@ Generador de Reintegros - Uber/Didi
 Extrae recibos HTML y genera CSV con datos listos para el formulario de reintegros.
 Supports both CSV and SQLite database modes.
 """
+import re
 import pandas as pd
 from pathlib import Path
 from parser import _extract_html_from_eml
@@ -107,15 +108,17 @@ def convert_htmls_to_pdfs(html_pdf_pairs, task_id=None):
         task_id: optional task_id for progress reporting
 
     Returns:
-        dict with keys: success_count, suspect_paths (PDFs under MIN_PDF_BYTES)
+        dict with keys: success_count, suspect_paths (created but failed validation)
+        and ok_paths (created and validated)
     """
     if not _ensure_playwright():
-        return {'success_count': 0, 'suspect_paths': []}
+        return {'success_count': 0, 'suspect_paths': [], 'ok_paths': []}
 
     from playwright.sync_api import sync_playwright
 
     success_count = 0
     suspect_paths = []
+    ok_paths = []
     total = len(html_pdf_pairs)
 
     try:
@@ -143,6 +146,8 @@ def convert_htmls_to_pdfs(html_pdf_pairs, task_id=None):
                         print(f"  [!] PDF sospechoso ({reason}): {abs_pdf_path.name}")
                         print(f"      Probable causa: fuentes externas o dark-mode CSS. Ver CLAUDE.md seccion 6.")
                         suspect_paths.append(abs_pdf_path)
+                    else:
+                        ok_paths.append(abs_pdf_path)
                     success_count += 1
                 except Exception as e:
                     print(f"  [X] Error generando PDF {abs_pdf_path.name}: {e}")
@@ -157,7 +162,7 @@ def convert_htmls_to_pdfs(html_pdf_pairs, task_id=None):
     except Exception as e:
         print(f"[X] Error con Playwright: {e}")
 
-    return {'success_count': success_count, 'suspect_paths': suspect_paths}
+    return {'success_count': success_count, 'suspect_paths': suspect_paths, 'ok_paths': ok_paths}
 
 
 def _parse_date_flexible(date_str):
@@ -194,6 +199,63 @@ def format_totals(totals):
     return ' + '.join(f"{c} {totals[c]:,.2f}" for c in order) or 'ARS 0.00'
 
 
+def _pdf_suffix(trip):
+    """File name without its sequence number: '20260320_Uber_ARS_22014.pdf'."""
+    date_obj = _parse_date_flexible(trip['date'])
+    date_str = date_obj.strftime('%Y%m%d') if date_obj else 'FECHA'
+    return f"{date_str}_{trip['service']}_{trip.get('currency', 'ARS')}_{float(trip['amount']):.0f}.pdf"
+
+
+def _assign_pdf_names(trips, folder):
+    """
+    Map trip id -> PDF file name inside folder.
+
+    A trip keeps the name it already has there (regeneration) or takes over an
+    unclaimed file with the same data (retry of a suspect PDF), so no stale copy
+    is left behind. The rest continue the folder's numbering; numbers come from
+    disk and DB because the folder may have been moved after submitting it.
+    """
+    from services.database import get_trips_with_pdf_in
+
+    recorded = {t['id']: Path(t['pdf_path']).name for t in get_trips_with_pdf_in(folder)}
+    claimed = set(recorded.values())
+    on_disk = {p.name for p in folder.glob('*.pdf')}
+    numbers = [int(m.group(1)) for m in (re.match(r'(\d+)_', n) for n in claimed | on_disk) if m]
+    next_number = max(numbers, default=0) + 1
+
+    names = {}
+    for trip in trips:
+        name = recorded.get(trip['id'])
+        if name is None:
+            suffix = _pdf_suffix(trip)
+            name = next((n for n in sorted(on_disk - claimed) if n.split('_', 1)[-1] == suffix), None)
+        if name is None:
+            name = f"{next_number:02d}_{suffix}"
+            next_number += 1
+        claimed.add(name)
+        names[trip['id']] = name
+    return names
+
+
+def _reintegro_row(trip, pdf_filename):
+    """One line of reintegro_data.csv."""
+    def shorten(value):
+        text = str(value or '')
+        return text[:60] + '...' if len(text) > 60 else text
+
+    date_obj = _parse_date_flexible(trip['date'])
+    return {
+        'Fecha': date_obj.strftime('%d/%m/%Y') if date_obj else str(trip['date']),
+        'Tipo_Gasto': 'Taxi',
+        'Servicio': trip['service'],
+        'Monto': f"{float(trip['amount']):.2f}",
+        'Moneda': trip.get('currency', 'ARS'),
+        'Archivo_PDF': pdf_filename,
+        'Origen': shorten(trip.get('origin')),
+        'Destino': shorten(trip.get('destination')),
+    }
+
+
 def generate_reintegros(use_db=False, task_id=None, force=False, output_dir=None,
                         date_from=None, date_to=None):
     """
@@ -202,7 +264,9 @@ def generate_reintegros(use_db=False, task_id=None, force=False, output_dir=None
     Args:
         use_db: If True, read trips from SQLite database
         task_id: Optional task_id for progress reporting
-        force: If True, regenerate all PDFs even if they already exist
+        force: If True, regenerate PDFs even if they were already issued.
+            Otherwise DB mode skips trips with a recorded pdf_path (wherever the
+            file is now) and CSV mode skips files that exist in output_dir.
         output_dir: Target directory for PDFs/CSV/HTMLs. Defaults to 'reintegros/'.
             The pipeline passes a dated subfolder (e.g. 'reintegros/2026-05-30_Pipeline')
             so each run's PDFs stay grouped instead of piling up together.
@@ -213,18 +277,31 @@ def generate_reintegros(use_db=False, task_id=None, force=False, output_dir=None
     """
     # Load trips
     if use_db:
-        from services.database import get_all_trips
+        from services.database import get_all_trips, get_trips_with_pdf_in, record_trip_pdf, is_pdf_history_ready
+        if not is_pdf_history_ready() and any(Path('reintegros').rglob('*.pdf')):
+            raise RuntimeError(
+                "Hay PDFs anteriores sin registrar en la base y se generarian de nuevo. "
+                "Ejecuta primero: python migrate_pdf_history.py --apply"
+            )
         rows = get_all_trips(category_filter='Laburo', date_from=date_from, date_to=date_to)
         if not rows:
             if date_from or date_to:
                 print(f"[!] No hay viajes 'Laburo' en el rango {date_from or '...'} a {date_to or '...'}")
             else:
                 print("[!] No hay viajes categorizados como 'Laburo' en la base de datos")
-            return {'pdfs_generated': 0, 'pdfs_skipped': 0}
+            return {'pdfs_generated': 0, 'pdfs_skipped': 0, 'pdfs_failed': 0, 'output_dir': None}
+
+        pending = rows if force else [r for r in rows if not r['pdf_path']]
+        already_issued = len(rows) - len(pending)
+        if not pending:
+            print(f"[OK] Sin viajes nuevos: los {already_issued} de Laburo ya tienen PDF.")
+            return {'pdfs_generated': 0, 'pdfs_skipped': already_issued, 'pdfs_failed': 0,
+                    'output_dir': None}
 
         laburo_trips = []
-        for row in rows:
+        for row in pending:
             laburo_trips.append({
+                'id': row['id'],
                 'filename': row['filename'],
                 'service': row['service'],
                 'date': row['date'],
@@ -273,7 +350,9 @@ def generate_reintegros(use_db=False, task_id=None, force=False, output_dir=None
     receipts_dir = Path('receipts')
     reintegro_data = []
     html_pdf_pairs = []
-    skipped_count = 0
+    skipped_count = already_issued if use_db else 0
+    pdf_names = _assign_pdf_names(laburo_trips, reintegros_dir) if use_db else {}
+    trip_by_pdf = {}
 
     for counter, trip in enumerate(laburo_trips, start=1):
         filename = trip['filename']
@@ -283,42 +362,15 @@ def generate_reintegros(use_db=False, task_id=None, force=False, output_dir=None
             print(f"[!] Archivo no encontrado: {filename}")
             continue
 
-        # Parse date
-        date_obj = _parse_date_flexible(trip['date'])
-        if date_obj:
-            date_str = date_obj.strftime('%Y%m%d')
-            date_display = date_obj.strftime('%d/%m/%Y')
-        else:
-            date_str = 'FECHA'
-            date_display = str(trip['date'])
-
-        service = trip['service']
-        amount = float(trip['amount'])
-        currency = trip.get('currency', 'ARS')
-
-        prefix = f"{counter:02d}"
-        html_filename = f"{prefix}_{date_str}_{service}_{currency}_{amount:.0f}.html"
-        pdf_filename = f"{prefix}_{date_str}_{service}_{currency}_{amount:.0f}.pdf"
-
+        pdf_filename = pdf_names[trip['id']] if use_db else f"{counter:02d}_{_pdf_suffix(trip)}"
+        html_filename = f"{Path(pdf_filename).stem}.html"
         html_path = htmls_dir / html_filename
         pdf_path = reintegros_dir / pdf_filename
 
-        # Skip if PDF already exists (unless force=True)
-        if not force and pdf_path.exists():
+        # CSV mode has no record of issued PDFs, so it relies on the file existing
+        if not use_db and not force and pdf_path.exists():
             print(f"  [SKIP] PDF ya existe: {pdf_filename}")
-            # Still collect reintegro data for CSV even if PDF exists
-            origin_str = str(trip.get('origin', ''))
-            dest_str = str(trip.get('destination', ''))
-            reintegro_data.append({
-                'Fecha': date_display,
-                'Tipo_Gasto': 'Taxi',
-                'Servicio': service,
-                'Monto': f"{amount:.2f}",
-                'Moneda': currency,
-                'Archivo_PDF': pdf_filename,
-                'Origen': origin_str[:60] + '...' if len(origin_str) > 60 else origin_str,
-                'Destino': dest_str[:60] + '...' if len(dest_str) > 60 else dest_str,
-            })
+            reintegro_data.append(_reintegro_row(trip, pdf_filename))
             skipped_count += 1
             continue
 
@@ -338,19 +390,8 @@ def generate_reintegros(use_db=False, task_id=None, force=False, output_dir=None
             # Queue for batch PDF conversion
             html_pdf_pairs.append((html_content, pdf_path))
 
-            # Prepare reintegro data
-            origin_str = str(trip.get('origin', ''))
-            dest_str = str(trip.get('destination', ''))
-            reintegro_data.append({
-                'Fecha': date_display,
-                'Tipo_Gasto': 'Taxi',
-                'Servicio': service,
-                'Monto': f"{amount:.2f}",
-                'Moneda': currency,
-                'Archivo_PDF': pdf_filename,
-                'Origen': origin_str[:60] + '...' if len(origin_str) > 60 else origin_str,
-                'Destino': dest_str[:60] + '...' if len(dest_str) > 60 else dest_str,
-            })
+            trip_by_pdf[pdf_path.absolute()] = trip
+            reintegro_data.append(_reintegro_row(trip, pdf_filename))
         else:
             print(f"  [X] No se pudo extraer HTML")
 
@@ -358,11 +399,14 @@ def generate_reintegros(use_db=False, task_id=None, force=False, output_dir=None
     suspect_paths = []
     if html_pdf_pairs:
         print(f"\nGenerando {len(html_pdf_pairs)} PDFs nuevos...")
-        if skipped_count > 0:
+        if skipped_count > 0 and not use_db:
             print(f"  ({skipped_count} PDFs ya existentes omitidos)")
         result = convert_htmls_to_pdfs(html_pdf_pairs, task_id=task_id)
         pdf_count = result['success_count']
         suspect_paths = result['suspect_paths']
+        if use_db:
+            for ok_path in result['ok_paths']:
+                record_trip_pdf(trip_by_pdf[ok_path]['id'], reintegros_dir / ok_path.name)
         print(f"[OK] {pdf_count} PDFs generados exitosamente")
         if suspect_paths:
             print(f"[!] {len(suspect_paths)} PDFs sospechosos (tamano < {MIN_PDF_BYTES} bytes):")
@@ -371,8 +415,20 @@ def generate_reintegros(use_db=False, task_id=None, force=False, output_dir=None
             print(f"    Revisalos manualmente. Si estan en blanco, ver CLAUDE.md seccion 6.")
     else:
         pdf_count = 0
-        if skipped_count > 0:
+        if skipped_count > 0 and not use_db:
             print(f"\n[OK] Todos los PDFs ya existen ({skipped_count} omitidos). Nada que generar.")
+
+    if use_db:
+        # The CSV describes the whole folder, including PDFs from earlier runs.
+        # Failed conversions are left out: there is no file to upload.
+        created = set(result['ok_paths']) | set(suspect_paths) if html_pdf_pairs else set()
+        rows_by_pdf = {Path(t['pdf_path']).name: t for t in get_trips_with_pdf_in(reintegros_dir)
+                       if t['category'] == 'Laburo'}
+        rows_by_pdf.update({p.name: trip_by_pdf[p] for p in created})
+        reintegro_data = [
+            _reintegro_row(trip, name)
+            for name, trip in sorted(rows_by_pdf.items(), key=lambda item: int(item[0].split('_')[0]))
+        ]
 
     # Generate CSV and instructions
     if reintegro_data:
@@ -441,6 +497,7 @@ def generate_reintegros(use_db=False, task_id=None, force=False, output_dir=None
     return {
         'pdfs_generated': pdf_count,
         'pdfs_skipped': skipped_count,
+        'pdfs_failed': len(laburo_trips) - pdf_count if use_db else 0,
         'totals_by_currency': totals,
         'suspect_pdfs': [p.name for p in suspect_paths],
         'output_dir': str(reintegros_dir),

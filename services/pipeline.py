@@ -27,7 +27,35 @@ def _pipeline_output_dir(exec_date, after_date=None):
     return Path('reintegros') / name
 
 
-def run_full_pipeline(download_gmail=False, after_date=None, task_id=None):
+def _download_from_gmail(after_date):
+    """
+    Download receipts without ever blocking on the OAuth browser login.
+
+    Returns:
+        (ok, downloaded, warning). ok is True only if every email was fetched;
+        otherwise warning explains why the range may be incomplete.
+    """
+    from services import gmail_service
+
+    if not gmail_service.is_configured():
+        return False, 0, "Gmail no configurado (ver SETUP_GMAIL.md)"
+    try:
+        # get_gmail_service() opens a browser and waits when the token is revoked,
+        # which would leave a background run hanging. Validate first.
+        valid, error = gmail_service.validate_credentials()
+        if not valid:
+            return False, 0, error
+        result = gmail_service.download_new_receipts(after_date=after_date)
+    except Exception as e:
+        return False, 0, f"Error en descarga Gmail: {e}"
+
+    downloaded = result.get('downloaded', 0)
+    if result.get('errors', 0):
+        return False, downloaded, f"{result['errors']} emails no se pudieron descargar"
+    return True, downloaded, None
+
+
+def run_full_pipeline(download_gmail=False, after_date=None, task_id=None, force_pdfs=False):
     """
     Run the full automated pipeline.
 
@@ -35,14 +63,19 @@ def run_full_pipeline(download_gmail=False, after_date=None, task_id=None):
         download_gmail: Whether to download from Gmail first (requires credentials)
         after_date: Only download emails after this date (YYYY-MM-DD)
         task_id: Optional task_id for progress reporting
+        force_pdfs: Regenerate PDFs in the range even if the trips already have one
 
     Returns:
         dict with full execution stats
     """
-    from services.database import init_db, start_pipeline_run, finish_pipeline_run
+    from services.database import (
+        init_db, start_pipeline_run, finish_pipeline_run, count_laburo_without_pdf
+    )
 
     init_db()
-    run_id = start_pipeline_run()
+    # Fixed once: a run crossing midnight must not store one range and use another.
+    run_date = datetime.now().strftime('%Y-%m-%d')
+    run_id = start_pipeline_run(after_date, run_date)
 
     stats = {
         'emails_downloaded': 0,
@@ -50,6 +83,9 @@ def run_full_pipeline(download_gmail=False, after_date=None, task_id=None):
         'duplicates_skipped': 0,
         'trips_categorized': 0,
         'pdfs_generated': 0,
+        'gmail_ok': False,
+        'gmail_warning': None,
+        'pdf_output_dir': None,
     }
 
     try:
@@ -60,16 +96,12 @@ def run_full_pipeline(download_gmail=False, after_date=None, task_id=None):
         # Step 1: Download from Gmail (optional)
         if download_gmail:
             print("\n--- PASO 1: Descarga de Gmail ---")
-            try:
-                from services.gmail_service import download_new_receipts, is_configured
-                if is_configured():
-                    gmail_stats = download_new_receipts(after_date=after_date)
-                    stats['emails_downloaded'] = gmail_stats.get('downloaded', 0)
-                else:
-                    print("[!] Gmail no configurado. Saltando descarga.")
-                    print("    Para configurar: ver SETUP_GMAIL.md")
-            except Exception as e:
-                print(f"[X] Error en descarga Gmail: {e}")
+            ok, downloaded, warning = _download_from_gmail(after_date)
+            stats['gmail_ok'] = ok
+            stats['emails_downloaded'] = downloaded
+            stats['gmail_warning'] = warning
+            if warning:
+                print(f"[!] {warning}")
                 print("    Continuando con recibos existentes...")
         else:
             print("\n--- PASO 1: Descarga de Gmail (saltado) ---")
@@ -103,21 +135,22 @@ def run_full_pipeline(download_gmail=False, after_date=None, task_id=None):
         # up together. The folder also encodes the selected email date range.
         print("\n--- PASO 5: Generacion de PDFs ---")
         from generar_reintegros import generate_reintegros
-        pipeline_date = datetime.now().strftime('%Y-%m-%d')
-        pdf_output_dir = _pipeline_output_dir(pipeline_date, after_date)
+        pdf_output_dir = _pipeline_output_dir(run_date, after_date)
         # Only PDFs within the selected range land in the dated folder. Without
         # this, generate_reintegros would emit a PDF for every historical Laburo
         # trip in the DB, not just the ones from this run's range. The upper bound
         # is the run date (range = after_date .. today), mirroring the folder name.
-        date_to = pipeline_date if after_date else None
+        date_to = run_date if after_date else None
         pdf_result = generate_reintegros(
             use_db=True, task_id=task_id, output_dir=pdf_output_dir,
-            date_from=after_date, date_to=date_to,
+            date_from=after_date, date_to=date_to, force=force_pdfs,
         )
         stats['pdfs_generated'] = pdf_result.get('pdfs_generated', 0)
         stats['pdfs_skipped'] = pdf_result.get('pdfs_skipped', 0)
         stats['suspect_pdfs'] = pdf_result.get('suspect_pdfs', [])
-        stats['pdf_output_dir'] = pdf_result.get('output_dir', str(pdf_output_dir))
+        stats['pdfs_failed'] = pdf_result.get('pdfs_failed', 0)
+        stats['pdf_output_dir'] = pdf_result.get('output_dir')
+        stats['pending_pdfs'] = count_laburo_without_pdf()
 
         # Final summary
         print("\n" + "="*70)
@@ -132,15 +165,22 @@ def run_full_pipeline(download_gmail=False, after_date=None, task_id=None):
             print(f"  PDFs ya existentes (omitidos): {stats['pdfs_skipped']}")
         if stats.get('pdf_output_dir'):
             print(f"  Carpeta de PDFs: {stats['pdf_output_dir']}")
+        if stats['pdfs_failed']:
+            print(f"  [!] PDFs que no se pudieron generar: {stats['pdfs_failed']}")
+        if stats['pending_pdfs']:
+            print(f"  [!] Viajes de Laburo sin PDF: {stats['pending_pdfs']}")
         print("="*70)
 
         finish_pipeline_run(run_id, stats)
 
         from services.database import log_activity
-        folder = stats.get('pdf_output_dir', '')
-        log_activity('pipeline',
-                     f'Pipeline completado: {stats["trips_parsed"]} viajes, '
-                     f'{stats["pdfs_generated"]} PDFs en {folder}')
+        folder = stats['pdf_output_dir']
+        message = (f'Pipeline completado: {stats["trips_parsed"]} viajes, '
+                   f'{stats["pdfs_generated"]} PDFs' + (f' en {folder}' if folder else ''))
+        if stats['gmail_warning']:
+            message += f'. Gmail: {stats["gmail_warning"]}'
+        log_activity('pipeline', message,
+                     status='warning' if stats['gmail_warning'] else 'success')
 
     except Exception as e:
         print(f"\n[X] Error en pipeline: {e}")

@@ -34,6 +34,42 @@ def get_connection():
         conn.close()
 
 
+# Columns added after the first release. CREATE TABLE IF NOT EXISTS does not
+# touch existing tables, so init_db() adds whichever are missing.
+_ADDED_COLUMNS = {
+    'trips': {
+        'pdf_path': 'TEXT',
+        'pdf_generated_at': 'TEXT',
+    },
+    'pipeline_runs': {
+        'date_from': 'TEXT',
+        'date_to': 'TEXT',
+        'gmail_ok': 'INTEGER',
+        'pdf_folder': 'TEXT',
+    },
+}
+
+# PRAGMA user_version once trips.pdf_path can be trusted (see is_pdf_history_ready).
+PDF_HISTORY_VERSION = 1
+
+
+def _add_missing_columns(conn):
+    for table, columns in _ADDED_COLUMNS.items():
+        existing = {row['name'] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for name, sql_type in columns.items():
+            if name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}")
+
+
+def is_pdf_history_ready():
+    """
+    False when the DB has trips from before PDFs were tracked per trip and
+    migrate_pdf_history.py has not run: every trip would look like it has no PDF.
+    """
+    with get_connection() as conn:
+        return conn.execute("PRAGMA user_version").fetchone()[0] >= PDF_HISTORY_VERSION
+
+
 def init_db():
     """Initialize database schema. Safe to call multiple times."""
     with get_connection() as conn:
@@ -90,6 +126,11 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_trips_service ON trips(service);
             CREATE INDEX IF NOT EXISTS idx_activity_log_timestamp ON activity_log(timestamp DESC);
         """)
+        _add_missing_columns(conn)
+        has_trips = conn.execute("SELECT 1 FROM trips LIMIT 1").fetchone()
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if not has_trips and version < PDF_HISTORY_VERSION:
+            conn.execute(f"PRAGMA user_version = {PDF_HISTORY_VERSION}")
 
 
 def upsert_trip(trip_data):
@@ -228,6 +269,30 @@ def bulk_update_categories(updates):
         """, [(cat, tid) for tid, cat in updates])
 
 
+def record_trip_pdf(trip_id, pdf_path):
+    """Remember the PDF issued for a trip, as a POSIX path ('reintegros/<folder>/<file>')."""
+    now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    with get_connection() as conn:
+        conn.execute("UPDATE trips SET pdf_path = ?, pdf_generated_at = ? WHERE id = ?",
+                     (Path(pdf_path).as_posix(), now, trip_id))
+
+
+def get_trips_with_pdf_in(folder):
+    """Trips whose recorded PDF sits directly in folder (subfolders excluded)."""
+    folder = Path(folder)
+    with get_connection() as conn:
+        rows = conn.execute("SELECT * FROM trips WHERE pdf_path IS NOT NULL").fetchall()
+    return [dict(row) for row in rows if Path(row['pdf_path']).parent == folder]
+
+
+def count_laburo_without_pdf():
+    """Laburo trips that still have no validated PDF, whatever their date."""
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM trips WHERE category = 'Laburo' AND pdf_path IS NULL"
+        ).fetchone()[0]
+
+
 def get_summary_stats():
     """
     Get summary statistics for the dashboard.
@@ -361,14 +426,20 @@ def get_downloaded_emails():
         return [dict(row) for row in rows]
 
 
-def start_pipeline_run():
-    """Record start of a pipeline run. Returns run ID."""
+def start_pipeline_run(date_from=None, date_to=None):
+    """
+    Record start of a pipeline run. Returns run ID.
+
+    date_from / date_to: inclusive 'YYYY-MM-DD' range the run covers.
+    date_from=None means "since the beginning".
+    """
     # Use Python local time (AR), not SQLite datetime('now') which is UTC.
     # Consistent with log_activity; see CLAUDE.md notes #13.
     now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     with get_connection() as conn:
         cursor = conn.execute(
-            "INSERT INTO pipeline_runs (started_at, status) VALUES (?, 'running')", (now,)
+            "INSERT INTO pipeline_runs (started_at, status, date_from, date_to) "
+            "VALUES (?, 'running', ?, ?)", (now, date_from, date_to)
         )
         return cursor.lastrowid
 
@@ -386,6 +457,8 @@ def finish_pipeline_run(run_id, stats, error=None):
                 duplicates_skipped = ?,
                 trips_categorized = ?,
                 pdfs_generated = ?,
+                gmail_ok = ?,
+                pdf_folder = ?,
                 error_message = ?
             WHERE id = ?
         """, (
@@ -396,6 +469,8 @@ def finish_pipeline_run(run_id, stats, error=None):
             stats.get('duplicates_skipped', 0),
             stats.get('trips_categorized', 0),
             stats.get('pdfs_generated', 0),
+            int(bool(stats.get('gmail_ok'))),
+            stats.get('pdf_output_dir'),
             error,
             run_id,
         ))
@@ -408,6 +483,18 @@ def get_pipeline_runs(limit=10):
             "SELECT * FROM pipeline_runs ORDER BY started_at DESC LIMIT ?", (limit,)
         ).fetchall()
         return [dict(row) for row in rows]
+
+
+def get_suggested_after_date():
+    """
+    Start date for the next run: the end of the last range fully downloaded from
+    Gmail, or None. Runs without a clean Gmail download do not count: advancing
+    past them would leave a period that nobody downloaded.
+    """
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT MAX(date_to) FROM pipeline_runs WHERE status = 'completed' AND gmail_ok = 1"
+        ).fetchone()[0]
 
 
 def get_last_pipeline_run(only_completed=False):

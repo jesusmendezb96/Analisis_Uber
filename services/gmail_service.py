@@ -8,7 +8,7 @@ import email as email_lib
 import json
 import re
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta
 
 CONFIG_DIR = Path(__file__).parent.parent / 'config'
 CREDENTIALS_PATH = CONFIG_DIR / 'credentials.json'
@@ -167,7 +167,11 @@ def search_receipts(after_date=None):
     )
 
     if after_date:
-        query += f" after:{after_date}"
+        # Gmail reads after:DATE as midnight PST, 4-5h after midnight in Argentina.
+        # Ask from the previous day so early-morning receipts are not lost;
+        # already downloaded messages are skipped by message_id.
+        day_before = datetime.strptime(after_date, '%Y-%m-%d') - timedelta(days=1)
+        query += f" after:{day_before:%Y-%m-%d}"
 
     messages = []
     page_token = None
