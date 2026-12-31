@@ -264,7 +264,7 @@ def bulk_update_categories(updates):
     """
     with get_connection() as conn:
         conn.executemany("""
-            UPDATE trips SET category = ?, auto_categorized = 1, updated_at = datetime('now')
+            UPDATE trips SET category = ?, auto_categorized = 1, needs_review = 0, updated_at = datetime('now')
             WHERE id = ?
         """, [(cat, tid) for tid, cat in updates])
 

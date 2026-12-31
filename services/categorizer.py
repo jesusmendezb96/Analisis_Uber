@@ -36,6 +36,11 @@ def get_home_address():
     return settings.get('home_address', _DEFAULT_HOME_ADDRESS)
 
 
+def get_personal_addresses():
+    """Get list of known non-work addresses other than home."""
+    return _load_settings().get('personal_addresses', [])
+
+
 def save_settings(work_addresses, home_address, personal_addresses=None):
     """Save updated addresses to config file."""
     settings = _load_settings()
@@ -78,23 +83,24 @@ def categorize_trip(origin, destination):
 
     Logic:
     1. If ANY work address is involved -> Laburo
-    2. If only home is involved (no work) -> Personal
+    2. If home or a known personal address is involved (no work) -> Personal
     3. Otherwise -> None (unknown)
     """
     origin_norm = normalize_address(origin)
     destination_norm = normalize_address(destination)
 
     work_addresses = [normalize_address(w) for w in get_work_addresses()]
-    home_address = normalize_address(get_home_address())
+    personal_addresses = [normalize_address(a) for a in [get_home_address(), *get_personal_addresses()]]
 
     # Priority 1: Check if any work address is involved
     for work_addr in work_addresses:
         if work_addr and (work_addr in origin_norm or work_addr in destination_norm):
             return 'Laburo'
 
-    # Priority 2: If trip involves home but no work address, it's personal
-    if home_address and (home_address in origin_norm or home_address in destination_norm):
-        return 'Personal'
+    # Priority 2: home or a known personal address, with no work address involved
+    for personal_addr in personal_addresses:
+        if personal_addr and (personal_addr in origin_norm or personal_addr in destination_norm):
+            return 'Personal'
 
     # Priority 3: Unknown - needs manual review
     return None

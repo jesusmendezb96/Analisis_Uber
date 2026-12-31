@@ -178,11 +178,9 @@ python -m tests.test_pdf_generation       # PDFs reales con Chromium (pytest no 
 
 ```
 Prioridad 1: work_address en origin OR destination -> Laburo
-Prioridad 2: home_address en origin OR destination (sin work) -> Personal
+Prioridad 2: home_address o personal_addresses en origin OR destination (sin work) -> Personal
 Prioridad 3: Ninguna coincidencia -> None (needs_review = 1)
 ```
-
-**Limitacion conocida:** `personal_addresses` se guarda desde `/settings`, pero `categorize_trip()` no la usa.
 
 **Normalizacion de direcciones** (`normalize_address()`):
 - Lowercase
@@ -432,6 +430,7 @@ python auto_categorize.py --db  # v2: categorizar en SQLite
 | PDFs repetidos al solapar fechas | El skip miraba solo la carpeta de destino, que cambia en cada corrida | Registro por viaje en `trips.pdf_path` |
 | Meses sin descargar sin que se note | El pipeline ignoraba fallos de Gmail y quedaba "completed" | `gmail_ok` + aviso; la fecha sugerida no avanza |
 | "Hay PDFs anteriores sin registrar" | DB anterior a la v2.3 | `python migrate_pdf_history.py --apply` con el servidor detenido |
+| Direcciones personales sin efecto | Se guardaban en `/settings`, pero `categorize_trip()` no las leia | Se evaluan junto con la casa, despues de las de trabajo. Test: `tests/test_categorizer.py` |
 | Montos Didi 1000 veces menores | Formato argentino leido como decimal | `parse_amount()` |
 | PDFs en blanco / sin texto (bug recurrente) | Uber emails: 8 `@font-face` desde CDN + `prefers-color-scheme:dark` CSS. Con `domcontentloaded` las fuentes no cargan a tiempo; dark mode pinta texto blanco que no se ve | `_prepare_html_for_pdf()` inyecta `font-family: Arial !important` + neutraliza dark mode. `new_page(color_scheme='light')` como defensa adicional. Validacion post-generacion: PDFs < `MIN_PDF_BYTES` (30KB) se marcan como sospechosos y se muestran en la UI. Test de regresion en `tests/test_pdf_generation.py` |
 
