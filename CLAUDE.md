@@ -182,6 +182,8 @@ Prioridad 2: home_address en origin OR destination (sin work) -> Personal
 Prioridad 3: Ninguna coincidencia -> None (needs_review = 1)
 ```
 
+**Limitacion conocida:** `personal_addresses` se guarda desde `/settings`, pero `categorize_trip()` no la usa.
+
 **Normalizacion de direcciones** (`normalize_address()`):
 - Lowercase
 - Remover acentos: a/e/i/o/u/n

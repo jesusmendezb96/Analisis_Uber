@@ -137,3 +137,12 @@ def test_refuses_to_run_when_history_was_not_migrated(env):
     (Path(FOLDER_A) / '01_20260320_Uber_ARS_100.pdf').write_bytes(b'x')
     with pytest.raises(RuntimeError, match='migrate_pdf_history'):
         _run(FOLDER_B)
+
+
+def test_instructions_point_to_the_folder_of_this_run(env):
+    """A stale reintegros/reintegro_data.csv lists trips that were already claimed."""
+    _trip('a.eml', '2026-03-20')
+    _run(FOLDER_A)
+    text = (Path(FOLDER_A) / 'INSTRUCCIONES.txt').read_text(encoding='utf-8')
+    assert f'{FOLDER_A}/reintegro_data.csv' in text
+    assert 'reintegros/reintegro_data.csv' not in text
